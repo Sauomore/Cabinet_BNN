@@ -98,7 +98,39 @@ discrete jump in `W_t`, and STE differentiates through it as if it were smooth. 
 learning rate lowers the flip frequency, and at 3e-4 the two curves track within 3% over the
 full 2000 steps.
 
-The full 5000-step code-mode run has not been run; **1.03× is the 2000-step number**.
+##### At 5000 steps the gap widens slowly instead of closing
+
+| step | `global` | `code` | ratio |
+|---|---|---|---|
+| 500 | 7.8848 | 8.0353 | 1.02× |
+| 2000 | 7.2476 | 7.5113 | 1.04× |
+| 5000 | 6.8637 | 7.2969 | **1.06×** |
+
+1.06× in loss is **1.54× in perplexity**, and the ratio is still creeping upward over the
+last 3000 steps. That is not parity at longer training — it is a bounded-but-real deficit
+that has not converged. Against the project's own acceptance criterion ("not worse, and
+cheaper"), the *not worse* half is **not met** at 41.6 M scale.
+
+##### The learning-rate window is much narrower, and that constrains the comparison
+
+| lr | `code` val_loss @ 5000 |
+|---|---|
+| 1e-3 | diverged (50.7 by step 2000) |
+| 6e-4 | diverged (16.1, mid-run excursion to 44.8) |
+| 3e-4 | **7.2969** — best stable |
+| 2e-4 | 7.3217 — stable, slightly worse |
+
+`global` trains fine at 1e-3, so the baseline can use a learning rate the code path cannot.
+3e-4 is the code path's practical optimum and is what every comparison above uses — the
+deficit is therefore not an artifact of an unlucky shared hyper-parameter.
+
+##### What this points at
+
+The remaining gap is a capacity/optimisation question, not a wiring question: the sign
+pattern of each token is fixed, so one set of `k` basis matrices has to serve 32,000
+different ±1 masks. The next ablations are `k` and `rank` (more basis capacity at fixed
+`d_model`), then the quantisation error of the binary activation. Until one of them closes
+the gap, "not worse" stays open.
 
 > Note: the `41.6 M` model in the table above is a **standard Transformer** (`ffn_mode=global`)
 > — the 3.011 val_loss predates this parity result.
