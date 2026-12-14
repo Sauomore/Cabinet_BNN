@@ -142,6 +142,9 @@ def main() -> int:
                     help="冻结全部参数，只训练 LoRA / 码表（需配合 --lora-rank 或 --adapt-code-table）")
     ap.add_argument("--adapt-code-table", action="store_true",
                     help="只训练 code_table.param_shadow（码表适应臂）")
+    # ---- 激活消融（诊断：把「码生成权重」与「二值激活」分开归因）----
+    ap.add_argument("--act-mode", default="sign", choices=["sign", "identity"],
+                    help="sign=默认二值激活；identity=绕过二值化（消融）")
     # ---- MoE ----
     ap.add_argument("--moe-d-ff", type=int, default=256,
                     help="每个专家的中间维度")
@@ -247,6 +250,13 @@ def main() -> int:
                     if "code_ffn" in k)
         print(f"       MoE: k={args.moe_k} k'={args.moe_k_active} "
               f"d_ff={args.moe_d_ff} rank={args.moe_rank}  参数 {n_moe:,}")
+
+    # ---- 激活模式（消融开关，必须在第一次前向之前设置）----
+    if getattr(args, "act_mode", "sign") != "sign":
+        from cabinet_bnn.bnn import model as _bnn_model
+        _bnn_model.ACT_MODE = args.act_mode
+        print(f"[消融] 激活模式 = {args.act_mode}"
+              f"（绕过二值化，仅用于归因，不是论文设定）")
 
     # ---- 适配器注入（必须在载入 checkpoint 之前，见下方 missing 过滤）----
     if args.lora_rank > 0:

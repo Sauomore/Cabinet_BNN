@@ -34,12 +34,24 @@ import torch.nn as nn
 # 基础算子
 # =====================================================================
 
+# 激活消融开关（诊断用）：
+#   "sign"     —— 默认，论文设定：前向 b = sign(x) ∈ {−1,+1}
+#   "identity" —— 消融：绕过二值化，让输出保持连续
+# 用途：把「码生成权重」与「二值激活」两个因素分开归因。
+# 由 scripts/08_train_lm.py 的 --act-mode 设置，不在库内全局改动默认值。
+ACT_MODE = "sign"
+
+
 def binary_activation(x: torch.Tensor) -> torch.Tensor:
     """二值激活 sign(x)，STE 直通。
 
     前向：b = sign(x) ∈ {−1, +1}
     反向：∂b/∂x ≈ 1（直通估计器）
+
+    ACT_MODE == "identity" 时直接返回 x（消融用，见上）。
     """
+    if ACT_MODE != "sign":
+        return x
     return x + (torch.sign(x) - x).detach()
 
 
