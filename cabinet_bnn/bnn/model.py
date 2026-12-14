@@ -213,8 +213,13 @@ class CodeWeightLinear(nn.Module):
             s = self.code_table.sign_patterns()[token_ids]        # (B, k)
             if s.shape[0] != x.shape[0]:
                 raise ValueError(f"sign 行数 {s.shape[0]} 与 batch {x.shape[0]} 不匹配")
-            V_all = self.V.reshape(k * r, d_in)                   # 按 j 分组
-            U_all = self.U.reshape(k * r, self.d_out)
+            from .quant import WEIGHT_QAT, ternary_quant
+            if WEIGHT_QAT:
+                U_q, V_q = ternary_quant(self.U), ternary_quant(self.V)
+            else:
+                U_q, V_q = self.U, self.V
+            V_all = V_q.reshape(k * r, d_in)                      # 按 j 分组
+            U_all = U_q.reshape(k * r, self.d_out)
             a = (x @ V_all.t()).view(*x.shape[:-1], k, r)          # (…, k, r)
             a = a * s.reshape(*s.shape[:-1], k, 1)                 # 按 s_j 加权
             y = a.reshape(*x.shape[:-1], k * r) @ U_all            # (…, d_out)

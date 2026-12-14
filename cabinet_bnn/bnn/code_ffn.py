@@ -66,6 +66,18 @@ class CodeGenLinear(nn.Module):
 
     # ---------------- 折叠：把符号模式折进基矩阵 ----------------
 
+    def _basis(self):
+        """返回 (U, V)。开启权重量化时返回三值版本（前向三值、反向 STE）。
+
+        为什么量化 U/V 而不是量化 W_t：前向本来就写成两次大 GEMM
+        （x·Vᵀ 再 ·U），三值化 U/V 直接让这两个 GEMM 变成「三值权重 × 连续激活」，
+        不必物化 W_t —— 那正是 8.4 GB 那条路。语义上 U/V 是本层的「权重」。
+        """
+        from .quant import WEIGHT_QAT, ternary_quant
+        if not WEIGHT_QAT:
+            return self.U, self.V
+        return ternary_quant(self.U), ternary_quant(self.V)
+
     def folded_basis(self, token_ids: torch.Tensor | None = None):
         """返回 (A_s, B_s)，形状均为 (n, r, ·)。
 
@@ -80,8 +92,9 @@ class CodeGenLinear(nn.Module):
         else:
             s = s_all
         # (n,k) × (k,r,d) -> (n,r,d)
-        A = torch.einsum("nk,kro->nro", s, self.U)
-        B = torch.einsum("nk,kri->nri", s, self.V)
+        U, V = self._basis()
+        A = torch.einsum("nk,kro->nro", s, U)
+        B = torch.einsum("nk,kri->nri", s, V)
         return A, B
 
     # ---------------- 前向 ----------------
@@ -152,8 +165,9 @@ class CodeGenLinear(nn.Module):
         xf = x.reshape(B * L, -1)                        # (N, d_in)
         N = xf.shape[0]
 
-        V_all = self.V.reshape(k * r, d_in)              # (k·r, d_in)
-        U_all = self.U.reshape(k * r, d_out)             # (k·r, d_out)
+        U, V = self._basis()
+        V_all = V.reshape(k * r, d_in)                   # (k·r, d_in)
+        U_all = U.reshape(k * r, d_out)                  # (k·r, d_out)
 
         xv = (xf @ V_all.t()).view(N, k, r)              # (N, k, r)
         h = (s.unsqueeze(-1) * xv).sum(dim=1)            # (N, r)

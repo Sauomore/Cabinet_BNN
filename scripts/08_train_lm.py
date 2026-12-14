@@ -145,6 +145,10 @@ def main() -> int:
     # ---- 激活消融（诊断：把「码生成权重」与「二值激活」分开归因）----
     ap.add_argument("--act-mode", default="sign", choices=["sign", "identity"],
                     help="sign=默认二值激活；identity=绕过二值化（消融）")
+    # ---- 权重量化（BitNet b1.58 式：三值权重 + 连续激活）----
+    ap.add_argument("--weight-quant", default="none", choices=["none", "ternary"],
+                    help="ternary=权重三值化（U/V 与 nn.Linear），配合 "
+                         "--act-mode identity 即 b1.58 的取舍")
     # ---- MoE ----
     ap.add_argument("--moe-d-ff", type=int, default=256,
                     help="每个专家的中间维度")
@@ -250,6 +254,16 @@ def main() -> int:
                     if "code_ffn" in k)
         print(f"       MoE: k={args.moe_k} k'={args.moe_k_active} "
               f"d_ff={args.moe_d_ff} rank={args.moe_rank}  参数 {n_moe:,}")
+
+    # ---- 权重量化（必须在第一次前向之前设置开关、在载入权重之前注入包装）----
+    if args.weight_quant == "ternary":
+        from cabinet_bnn.bnn import quant as _bnn_quant
+        _bnn_quant.WEIGHT_QAT = True            # 码路径的 U/V 在 forward 内三值化
+        n_lin = _bnn_quant.inject_ternary(model)  # 注意力/FFN 的 nn.Linear 三值化
+        print(f"[量化] 三值权重已启用（{n_lin} 个 Linear + 码路径 U/V）")
+        if args.act_mode != "sign":
+            print("       [注意] 激活模式为 identity —— 这才是 b1.58 的取舍"
+                  "（量化权重、不量化激活）")
 
     # ---- 激活模式（消融开关，必须在第一次前向之前设置）----
     if getattr(args, "act_mode", "sign") != "sign":
