@@ -124,13 +124,56 @@ cheaper"), the *not worse* half is **not met** at 41.6 M scale.
 3e-4 is the code path's practical optimum and is what every comparison above uses — the
 deficit is therefore not an artifact of an unlucky shared hyper-parameter.
 
-##### What this points at
+##### Capacity is not the fix — the binary activation is
 
-The remaining gap is a capacity/optimisation question, not a wiring question: the sign
-pattern of each token is fixed, so one set of `k` basis matrices has to serve 32,000
-different ±1 masks. The next ablations are `k` and `rank` (more basis capacity at fixed
-`d_model`), then the quantisation error of the binary activation. Until one of them closes
-the gap, "not worse" stays open.
+More basis capacity barely moves the gap, and past a point it destabilises:
+
+| variant | params vs `global` | val_loss @ 5000 | vs `global` |
+|---|---|---|---|
+| code k8 r32 (default) | −2.6% | 7.2969 | 1.063× |
+| k10 r32 | +0.6% | 7.2674 | 1.059× |
+| k8 r64 | +10% | 7.3715 | 1.074× |
+| k16 r32 | +10% | 7.2106 | 1.051× |
+| k16 r64 | +35% | 29.30 | diverged |
+
+More `k` helps slightly (1.063 × → 1.051 ×), more `rank` hurts, and +35% capacity diverges
+at the same learning rate. The deficit is not an under-parameterised basis.
+
+The decisive arm changes only the activation, not the weight generation:
+
+| arm | activations | weights | val_loss @ 5000 | vs `global` |
+|---|---|---|---|---|
+| `global` | continuous | dense, stored | 6.8637 | — |
+| `code` (paper setting) | **sign** | generated from codes | 7.2969 | 1.063× |
+| `code --act-mode identity` | continuous | generated from codes | 6.8960 | **1.005×** |
+
+Removing the sign activation closes **93%** of the gap, on two seeds:
+
+| | seed 2024 | seed 2025 |
+|---|---|---|
+| `global` | 6.8637 | 6.8629 |
+| `code` + identity | 6.8960 | 6.9004 |
+| ratio | 1.0050× | 1.0055× |
+
+Seed spread is 0.0008 for `global` and 0.0044 for `code`, so 0.5% is above the noise but
+small: **generating a token's weight matrix from its code costs 0.5% in loss (3.3% in
+perplexity) versus storing it**, and the 6% deficit belongs to the binary activation.
+
+This is consistent with BitNet b1.58, which quantises *weights* but keeps activations in
+higher precision. This project bundled two constraints — code-generated weights and ±1
+activations — and measured separately, only one of them is expensive.
+
+⚠️ The caveat that travels with the number: these arms train ~10 M tokens (5000 steps ×
+batch 8 × ctx 256), not the 817 M of the published baseline. "Parity" here is parity at a
+short budget on a 41.6 M model; whether it survives the full budget is unmeasured.
+
+##### What this changes
+
+The "not worse" criterion **can** be met — but not while the activation stays binary.
+Either the binary activation is dropped (and the BNN framing with it), or its 6% is
+accepted as the price. Next: the full token budget, and whether quantising the *weights*
+(ternary, BitNet-style) instead of the activations recovers the compute saving without
+the 6%.
 
 > Note: the `41.6 M` model in the table above is a **standard Transformer** (`ffn_mode=global`)
 > — the 3.011 val_loss predates this parity result.
