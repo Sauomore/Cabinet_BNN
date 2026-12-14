@@ -133,6 +133,15 @@ def main() -> int:
     ap.add_argument("--ffn-mode", default="global", choices=["global", "code", "moe"])
     ap.add_argument("--k-basis", type=int, default=8)
     ap.add_argument("--rank", type=int, default=32)
+    # ---- 适配器实验（DESIGN.md ②）：冻结基座，只训练 LoRA 或码表 ----
+    ap.add_argument("--lora-rank", type=int, default=0,
+                    help=">0 时给 wq/wk/wv/wo/w1/w2 注入 LoRA，rank 为该值")
+    ap.add_argument("--lora-alpha", type=float, default=None,
+                    help="LoRA 缩放 α，缺省等于 rank")
+    ap.add_argument("--freeze-base", action="store_true",
+                    help="冻结全部参数，只训练 LoRA / 码表（需配合 --lora-rank 或 --adapt-code-table）")
+    ap.add_argument("--adapt-code-table", action="store_true",
+                    help="只训练 code_table.param_shadow（码表适应臂）")
     # ---- MoE ----
     ap.add_argument("--moe-d-ff", type=int, default=256,
                     help="每个专家的中间维度")
@@ -239,6 +248,30 @@ def main() -> int:
         print(f"       MoE: k={args.moe_k} k'={args.moe_k_active} "
               f"d_ff={args.moe_d_ff} rank={args.moe_rank}  参数 {n_moe:,}")
 
+    # ---- 适配器注入（必须在载入 checkpoint 之前，见下方 missing 过滤）----
+    if args.lora_rank > 0:
+        from cabinet_bnn.bnn.lora import inject_lora
+        inject_lora(model, rank=args.lora_rank, alpha=args.lora_alpha)
+    if args.freeze_base or args.lora_rank > 0 or args.adapt_code_table:
+        from cabinet_bnn.bnn.lora import (freeze_base, trainable_summary,
+                                          unfreeze_lora)
+        freeze_base(model)
+        n_unfrozen = unfreeze_lora(model)
+        if args.adapt_code_table:
+            if model.code_table is None:
+                raise SystemExit("--adapt-code-table 需要 code 或 moe 模式（没有码表）")
+            model.code_table.param_shadow.requires_grad = True
+            n_unfrozen += model.code_table.param_shadow.numel()
+        summ = trainable_summary(model)
+        print(f"[适配] 冻结基座，可训练 {summ['trainable']:,} / {summ['total']:,} "
+              f"({summ['trainable'] / max(summ['total'], 1) * 100:.3f}%)")
+        print(f"       分组 {summ['groups']}")
+        if n_unfrozen == 0:
+            raise SystemExit("冻结后没有任何可训练参数 —— 检查 --lora-rank / "
+                             "--adapt-code-table 是否与模型结构匹配")
+        if args.freeze_base and not (args.lora_rank > 0 or args.adapt_code_table):
+            print("       [警告] --freeze-base 但没指定适配器，将退化为全冻结")
+
     # ---- 码初始化 ----
     # 踩过的坑：WeightCodeTable 的 hash_code 是【初始化为全零】的缓冲区，
     # 必须显式初始化才有值。MoE 直接拿它取模路由 —— 全零会导致取模恒为 0，
@@ -296,12 +329,16 @@ def main() -> int:
         # 可能不存在（旧模型未启用 per-token 机制）。它们不是模型权重，
         # 初始化后即可用，不该算作「配置不匹配」。
         ct_missing = [k for k in missing if "code_table" in k]
+        # LoRA 的 A/B 是本轮新加的、基座 checkpoint 里当然没有：属于预期缺失。
+        lora_missing = [k for k in missing if "lora_A" in k or "lora_B" in k]
         other_missing = [k for k in missing
                          if "rel_" not in k and "code_ffn" not in k
-                         and "code_table" not in k]
+                         and "code_table" not in k
+                         and "lora_A" not in k and "lora_B" not in k]
         print(f"[初始化] 从 {args.init_from.name} 加载模型权重")
         print(f"         缺失 {len(missing)} 项（关系门 {len(rel_missing)}，"
               f"MoE/FFN {len(moe_missing)}，码表缓冲 {len(ct_missing)}，"
+              f"LoRA {len(lora_missing)}，"
               f"其它 {len(other_missing)}），多余 {len(unexpected)} 项")
         if unexpected:
             print(f"         [提示] 未使用的新增键: {unexpected[:5]}")
