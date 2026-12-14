@@ -65,8 +65,34 @@
 
 → 参数少 **12 倍**、数据少约 **20000 倍**，bpc 只差 38%。
 
-> 注意：这个 `41.6 M` 模型是**标准 Transformer**（`ffn_mode=global`），
-> **尚未启用** BNN 权重码机制。
+#### 语言模型上的码生成权重 —— 3e-4 下为 global 的 1.03 倍，1e-3 下不稳定
+
+`ffn_mode=code` 原本根本无法在语言模型上训练，两个 bug：
+
+- FFN 的码分支按「每序列一个 id」广播，而 decoder-only LM 需要**逐位置**的 id
+  （`(B, L)` 上 `word_ids.unsqueeze(1).expand(B, L)` 直接报错；`(B,)` 上则让所有位置
+  共用同一个 token 的权重）；
+- `CodeWeightLinear.forward` 先调 `effective_weights()`，物化 `(32k, 512, 512)` = **8.4 GB**，
+  8 GB 卡必 OOM。改成两次 GEMM：`W_t x = Σ_j s_j · U_j (V_jᵀ x)`，最大中间量只有 `(N, k, r)`。
+
+配置完全相同（`base`、ctx 256、batch 8、seed 2024、2000 步），唯一差异是 `--ffn-mode`：
+
+| lr | `global` val_loss | `code` val_loss | 比值 |
+|---|---|---|---|
+| 1e-3 | 7.195 | **50.696** | 7.05 倍 —— 约 500 步后发散 |
+| 3e-4 | 7.3391 | **7.5501** | **1.03 倍** —— 稳定 |
+
+1e-3 时梯度范数从 7.3（第 300 步）跳到 16160（第 500 步），而**各个参数的范数全程平稳**
+（U/V 每 200 步只长 1.01–1.06 倍）—— 所以这不是权重爆炸。尖峰窗口正是 `ste_sign` 开始翻转
+`param_shadow` 符号的位置：每一次翻位都是 `W_t` 的离散跳变，而 STE 把它当作光滑函数求导。
+降低学习率即减少翻位频率，3e-4 下两条曲线 2000 步内差距始终在 3% 以内。
+
+完整的 5000 步 code 模式还没跑；**1.03 倍是 2000 步的口径**。
+
+> 注意：上表的 `41.6 M` 模型是**标准 Transformer**（`ffn_mode=global`），
+> 3.011 那个数早于本次对照结果。
+
+**脚本 / 证据**：`scripts/08_train_lm.py --ffn-mode {global,code} --lr {1e-3,3e-4}` ｜ `results/code_parity_lm.json`、`results/code_parity/`
 
 
 #### MoE 式稀疏 FFN —— 已实现并测试，但是尚未完成公平对比测试

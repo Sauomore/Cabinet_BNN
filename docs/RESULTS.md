@@ -72,8 +72,38 @@ fair metric across different tokenizers):
 
 → 38 % worse on bpc with **12× fewer parameters** and ~20,000× less training data.
 
-> Note: the `41.6 M` model is a **standard Transformer** (`ffn_mode=global`) — the BNN
-> weight-code mechanism is **not yet enabled** in it.
+#### Code-generated weights in the LM — 1.03× of global at 3e-4, unstable at 1e-3
+
+`ffn_mode=code` could not train on the LM at all until two bugs were fixed:
+
+- the FFN code path broadcast a per-sequence id where a decoder-only LM needs
+  **per-position** ids — on a `(B, L)` tensor `word_ids.unsqueeze(1).expand(B, L)` raises, and
+  on a `(B,)` tensor it gives every position the same token's weights;
+- `CodeWeightLinear.forward` called `effective_weights()` first, materializing
+  `(32k, 512, 512)` = **8.4 GB** on an 8 GB card. Replaced by two GEMMs using
+  `W_t x = Σ_j s_j · U_j (V_jᵀ x)`; nothing larger than `(N, k, r)` is materialized.
+
+Identical configs (`base`, ctx 256, batch 8, seed 2024, 2000 steps) — only `--ffn-mode`
+differs:
+
+| lr | `global` val_loss | `code` val_loss | ratio |
+|---|---|---|---|
+| 1e-3 | 7.195 | **50.696** | 7.05× — diverged after step ~500 |
+| 3e-4 | 7.3391 | **7.5501** | **1.03×** — stable |
+
+At 1e-3 the gradient norm jumps 7.3 (step 300) → 16,160 (step 500) while every parameter
+norm stays flat (U/V grow 1.01–1.06× per 200 steps) — so this is not a weight explosion.
+The spike window is where `ste_sign` begins flipping `param_shadow` signs: each flip is a
+discrete jump in `W_t`, and STE differentiates through it as if it were smooth. Lowering the
+learning rate lowers the flip frequency, and at 3e-4 the two curves track within 3% over the
+full 2000 steps.
+
+The full 5000-step code-mode run has not been run; **1.03× is the 2000-step number**.
+
+> Note: the `41.6 M` model in the table above is a **standard Transformer** (`ffn_mode=global`)
+> — the 3.011 val_loss predates this parity result.
+
+**Script / evidence.** `scripts/08_train_lm.py --ffn-mode {global,code} --lr {1e-3,3e-4}` ｜ `results/code_parity_lm.json`, `results/code_parity/`
 
 
 #### MoE-style sparse FFN — implemented and tested, but the fair comparison is not yet done

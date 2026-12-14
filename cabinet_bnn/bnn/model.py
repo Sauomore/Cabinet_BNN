@@ -175,10 +175,37 @@ class CodeWeightLinear(nn.Module):
         return torch.einsum("nj,joi->noi", s, B)             # (N, d_out, d_in)
 
     def forward(self, x: torch.Tensor, token_ids: torch.Tensor) -> torch.Tensor:
-        """x: (B, d_in)；token_ids: (B,) 决定每个样本用哪套权重。"""
-        W = self.effective_weights()
-        Wb = W[token_ids]                                    # (B, d_out, d_in)
-        y = torch.einsum("bod,bd->bo", Wb, x)
+        """x: (B, d_in)；token_ids: (B,) 决定每个样本用哪套权重。
+
+        计算方式（默认 fast_path=True）：W_t = Σ_j s_j(t)·(U_j V_jᵀ)，于是
+
+            y = W_t x = Σ_j s_j · U_j (V_jᵀ x)
+
+        只需两次大 GEMM：先把 x 投影到全部 k 个基的秩空间（V 按 j 分组拼成
+        (k·r, d_in)），按 s_j 加权后，再用同样分组的 U (k·r, d_out) 一次乘回。
+        显存 O(B·k·r)，与词表规模无关。
+
+        ⚠️ 旧实现先调 effective_weights() 再 W[token_ids]，会物化
+        (词表, d_out, d_in) 的完整权重张量：32000×512×128 = 2.1 G float32
+        = 8.4 GB，在 8 GB 卡上必然 OOM —— 这是 code 模式此前一直无法在
+        LM 上训练的直接原因。effective_weights() 保留给 weight_diversity()
+        等诊断用，调用方需自行控制规模。
+        """
+        if not getattr(self, "fast_path", True):
+            W = self.effective_weights()
+            Wb = W[token_ids]
+            y = torch.einsum("bod,bd->bo", Wb, x)
+        else:
+            k, r = self.U.shape[0], self.U.shape[1]
+            d_in = self.V.shape[2]
+            s = self.code_table.sign_patterns()[token_ids]        # (B, k)
+            if s.shape[0] != x.shape[0]:
+                raise ValueError(f"sign 行数 {s.shape[0]} 与 batch {x.shape[0]} 不匹配")
+            V_all = self.V.reshape(k * r, d_in)                   # 按 j 分组
+            U_all = self.U.reshape(k * r, self.d_out)
+            a = (x @ V_all.t()).view(*x.shape[:-1], k, r)          # (…, k, r)
+            a = a * s.reshape(*s.shape[:-1], k, 1)                 # 按 s_j 加权
+            y = a.reshape(*x.shape[:-1], k * r) @ U_all            # (…, d_out)
         if self.scale is not None:
             y = y * self.scale
         return binary_activation(y)

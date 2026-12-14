@@ -89,28 +89,78 @@ class CodeGenLinear(nn.Module):
     def forward(self, x: torch.Tensor, token_ids: torch.Tensor) -> torch.Tensor:
         """
         x:         (B, L, d_in)  （也支持 (B, d_in)）
-        token_ids: (B,)  每个样本属于哪个 token
+        token_ids: (B,) 每个样本属于哪个 token；L 维为同一 token 的多位置
         返回:      同 x 的前两维 + d_out，且已过二值激活
+
+        两条等价路径：
+            fast_path=True  —— 按基矩阵逐项求和（默认）
+            fast_path=False —— 逐样本物化折叠基矩阵（旧路径，仅用于对拍）
+        数学上完全相同，见 _forward_basis_sum 的推导。
         """
         squeeze = x.dim() == 2
         if squeeze:
             x = x.unsqueeze(1)
         B, L, d_in = x.shape
 
-        # 按唯一 token 折叠基矩阵，避免为每个样本重复计算
-        uniq, inv = torch.unique(token_ids, return_inverse=True)   # (U,), (B,)
-        A_u, B_u = self.folded_basis(uniq)                          # (U,r,out), (U,r,in)
-        A = A_u[inv]                                                # (B,r,out)
-        Bm = B_u[inv]                                               # (B,r,in)
-
-        # W_t x = A_sᵀ (B_s x)   —— 两级 einsum，不 materialize (d_out,d_in)
-        h = torch.einsum("brd,bld->brl", Bm, x)                     # (B, r, L)
-        y = torch.einsum("bro,brl->blo", A, h)                      # (B, L, d_out)
+        if getattr(self, "fast_path", True):
+            y = self._forward_basis_sum(x, token_ids, B, L)
+        else:
+            y = self._forward_folded(x, token_ids, B, L)
 
         if self.use_scale:
             y = y * self.scale
         y = binary_activation(y)
         return y.squeeze(1) if squeeze else y
+
+    def _forward_folded(self, x, token_ids, B, L):
+        """旧路径：物化每个样本的折叠基矩阵。
+
+        代价 O(B·r·(d_in+d_out)) 显存。B = batch×位置数时（LM 训练展平成
+        (B*L, d_in)、每个位置一个 token）会物化 (B*L, r, d) 张量：
+        nano 规模下 N=8192、r=32、d_in+d_out=640 → 671 MB/层/微批，
+        实测比 global FFN 慢 70 倍。保留仅用于数值对拍。
+        """
+        uniq, inv = torch.unique(token_ids, return_inverse=True)   # (U,), (B,)
+        A_u, B_u = self.folded_basis(uniq)                          # (U,r,out), (U,r,in)
+        A = A_u[inv]                                                # (B,r,out)
+        Bm = B_u[inv]                                               # (B,r,in)
+        h = torch.einsum("brd,bld->brl", Bm, x)                     # (B, r, L)
+        return torch.einsum("bro,brl->blo", A, h)                   # (B, L, d_out)
+
+    def _forward_basis_sum(self, x, token_ids, B, L):
+        """快速路径：把「逐基求和」写成两次大 GEMM，不物化任何 (B, r, d) 张量。
+
+        推导。折叠形式为
+            A_s = Σ_j s_j U_j ,  B_s = Σ_j s_j V_j
+            y   = A_sᵀ (B_s x)
+                = (Σ_j s_j U_j)ᵀ (Σ_i s_i V_i x)
+                = Σ_j Σ_i s_j s_i · U_jᵀ (V_i x)
+        于是可以先算 h = Σ_i s_i (V_i x)（(·, r)），再算 y = Σ_j s_j U_jᵀ h。
+
+        实现要点：把 k 个基矩阵拼成 (k·r, d)，用**一次**大 GEMM 算出全部
+        k 份投影，再按 s 加权求和 —— 避免 k 次小 matmul 的启动开销。
+        显存 O(N·k·r)（nano: N=8192, k=8, r=32 → 2 M floats = 8 MB）。
+        """
+        k, r = self.U.shape[0], self.U.shape[1]
+        d_in = self.V.shape[2]
+        d_out = self.U.shape[2]
+        s_all = self.code_table.sign_patterns()          # (V, k)
+        s = s_all[token_ids]                             # (B, k)
+        if s.shape[0] != B:
+            raise ValueError(f"sign 行数 {s.shape[0]} 与 batch {B} 不匹配")
+        s = s.repeat_interleave(L, dim=0)                # (N, k)
+        xf = x.reshape(B * L, -1)                        # (N, d_in)
+        N = xf.shape[0]
+
+        V_all = self.V.reshape(k * r, d_in)              # (k·r, d_in)
+        U_all = self.U.reshape(k * r, d_out)             # (k·r, d_out)
+
+        xv = (xf @ V_all.t()).view(N, k, r)              # (N, k, r)
+        h = (s.unsqueeze(-1) * xv).sum(dim=1)            # (N, r)
+
+        hs = (s.unsqueeze(-1) * h.unsqueeze(1)).reshape(N, k * r)
+        y = hs @ U_all                                   # (N, d_out)
+        return y.view(B, L, d_out)
 
     def effective_weight_norm(self) -> float:
         """|W_t| 的平均 Frobenius 范数（全词表，诊断用，代价较高）。"""

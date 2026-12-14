@@ -306,10 +306,16 @@ class CodeTransformerBlock(nn.Module):
             x = x + hf
         else:
             # 按位置施加码权重：把 (B,L,d) 展平成 (B*L,d)，word_ids 同步扩展
+            #
+            # ⚠️ 这里原先只支持「每序列一个词」的 word_ids (B,)：直接
+            # word_ids.unsqueeze(1).expand(B, L) 在 decoder-only LM 上会抛
+            #   RuntimeError: expand(LongTensor{[B,1,L]}, size=[B,L])
+            # 因为预训练时传进来的 word_ids 本身就是逐位置的 (B, L)。
+            # MoE 分支早就改用 _ffn_token_ids 做逐位置对齐（含 KV cache 的
+            # 末 L 位裁剪），code 分支漏了 —— 这就是 code 模式一直跑不进 LM 的原因。
+            # 现在两者走同一套逻辑：优先 token_ids，缺省退回 word_ids 广播。
             B, L, d = hn.shape
-            if word_ids is None:
-                raise ValueError("ffn_mode='code' 需要 word_ids")
-            wid = word_ids.unsqueeze(1).expand(B, L).reshape(-1)
+            wid = self._ffn_token_ids(hn, token_ids, word_ids)
             hf = self.code_ffn(hn.reshape(B * L, d), wid).reshape(B, L, -1)
             x = x + self.w2(F.silu(hf))
         return x, new_cache

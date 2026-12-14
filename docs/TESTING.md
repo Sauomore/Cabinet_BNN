@@ -7,13 +7,14 @@ known and not yet fixed.
 
 ## Correctness tests
 
-Four regression suites, all passing. They exist because each one caught a bug that
+Five regression suites, all passing. They exist because each one caught a bug that
 **silently produced wrong conclusions** rather than crashing:
 
 ```bash
 python scripts/selftest_post_optimize.py   # greedy bit-flip: Δ formula vs measured ΔO
 python scripts/selftest_attention.py       # causal mask leakage, KV-cache equivalence
 python scripts/selftest_code_ffn.py        # einsum equivalence, batch indexing, geometry
+python scripts/selftest_code_fastpath.py   # fast vs folded path: bit-identical output
 python tools/verify_paper_math.py          # HSH-64 paper propositions, numerically
 ```
 
@@ -29,7 +30,7 @@ python tools/verify_paper_math.py          # HSH-64 paper propositions, numerica
 | Continual-learning evaluation harness | ✅ done |
 | Bidirectional attention relation gate | ✅ implemented, regression-tested — ❌ **but it does not help** (see below) |
 | Code-as-index geometry transfer | ✅ verified (no training needed) |
-| **BNN mechanism wired into the trained LM** | ⬜ **in progress** |
+| **BNN mechanism wired into the trained LM** | ✅ **trained — 1.03× global val_loss** (2000 steps, lr 3e-4); unstable at 1e-3, see RESULTS |
 | MoE-style sparse FFN, code-driven routing | ✅ implemented and tested — ⬜ fair comparison pending |
 | New-token hot-add | ⬜ planned |
 | SFT to conversational ability | ⬜ planned |
