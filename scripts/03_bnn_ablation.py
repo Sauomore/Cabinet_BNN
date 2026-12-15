@@ -117,6 +117,7 @@ def run_mode(mode: str, args, corpus, tr, va, hash_codes, device) -> dict:
             with torch.no_grad():
                 model.code_table.param_shadow.zero_()
             model.code_table.param_shadow.requires_grad_(False)
+            model.code_table.use_param = False      # 显式模式开关，见 sign_patterns
         else:
             # 完整模式：param 初值策略很关键。
             # 早期版本用 N(0, 0.5) 随机初值 → 相当于在语义 mask 上叠加 64 位随机

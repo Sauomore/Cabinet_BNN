@@ -96,6 +96,10 @@ class WeightCodeTable(nn.Module):
         self.param_shadow = nn.Parameter(torch.randn(n_tokens, cfg.param_bits) * 0.02)
         self.register_buffer("param_code", torch.ones(n_tokens, cfg.param_bits))
         self.register_buffer("flip_count", torch.zeros((), dtype=torch.long))
+        # 是否让 per-token 参数段参与前向。**显式开关**，不能用 requires_grad 判断：
+        # 冻结基座（如只训 LoRA）时 param_shadow.requires_grad 也会是 False，
+        # 但那不等于 code_no_param 消融。
+        self.use_param = True
 
     # ---------------- 注入与刷新 ----------------
 
@@ -135,7 +139,7 @@ class WeightCodeTable(nn.Module):
         hash_bits = (self.hash_code.unsqueeze(1) >> shifts.unsqueeze(0)) & 1   # (N, k)
         mask = hash_bits.to(self.param_shadow.dtype) * 2.0 - 1.0              # {−1,+1}
 
-        if not self.param_shadow.requires_grad:
+        if not self.use_param:
             # code_no_param 等消融：param 段不参与，直接返回 mask
             return mask
 

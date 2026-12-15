@@ -149,6 +149,30 @@ def test_no_materialization() -> None:
           f"{2048 * 8 * 8 * 4 / 1024 / 1024:.1f} MB", True)
 
 
+def test_sign_patterns_frozen() -> None:
+    print("\n[5] 冻结 param_shadow 不得改变符号模式（requires_grad 不是模式开关）")
+    # 曾存在的 bug：sign_patterns 用 `if not param_shadow.requires_grad: return mask`
+    # 判断 code_no_param 消融。于是任何「冻结基座」的训练（如只训 LoRA 的适配实验）
+    # 都会悄悄退化成 code_no_param —— 丢掉 per-token 参数段，模型变成另一个模型。
+    ct = make_table(n_tokens=16, k=8, rank=6, seed=13)
+    with torch.no_grad():
+        ct.param_shadow.normal_(0, 0.5)
+    full = ct.sign_patterns().clone()
+
+    ct.param_shadow.requires_grad_(False)
+    frozen = ct.sign_patterns()
+    check("冻结 param_shadow 后符号模式不变", torch.equal(full, frozen))
+
+    # 显式开关仍然要能走消融路径：use_param=False 时只返回 hash mask
+    k = ct.cfg.k_basis
+    bits = (ct.hash_code.unsqueeze(1) >> torch.arange(k).unsqueeze(0)) & 1
+    pure_mask = bits.to(ct.param_shadow.dtype) * 2.0 - 1.0
+    ct.use_param = False
+    check("use_param=False 时只返回 hash mask",
+          torch.equal(ct.sign_patterns(), pure_mask))
+    check("含 param 段的模式与纯 mask 不同", not torch.equal(full, pure_mask))
+
+
 def main() -> int:
     print("=" * 74)
     print("生成权重 fast_path 正确性自检")
@@ -157,6 +181,7 @@ def main() -> int:
     test_weight_linear()
     test_same_token_same_weights()
     test_no_materialization()
+    test_sign_patterns_frozen()
 
     print("\n" + "=" * 74)
     if _failures:

@@ -346,6 +346,23 @@ def main() -> int:
         # 只加载模型权重，优化器与步数重置 —— 用于「换配置重新训练」
         ck = torch.load(args.init_from, map_location=device, weights_only=False)
         sd = ck["model"]
+        # LoRA 包装把子模块改名为 base：骨干 ckpt 的 `X.weight` 要映射到 `X.base.weight`。
+        if args.lora_rank > 0:
+            model_keys = set(model.state_dict().keys())
+            remapped = {}
+            n_map = 0
+            for k, v in sd.items():
+                nk = k
+                if k.endswith(".weight") or k.endswith(".bias"):
+                    cand = k.replace(".weight", ".base.weight").replace(
+                        ".bias", ".base.bias")
+                    if cand in model_keys and k not in model_keys:
+                        nk = cand
+                        n_map += 1
+                remapped[nk] = v
+            if n_map:
+                print(f"[LoRA] 骨干权重键映射 {n_map} 项 → *.base.*")
+            sd = remapped
         missing, unexpected = model.load_state_dict(sd, strict=False)
         rel_missing = [k for k in missing if "rel_" in k]
         moe_missing = [k for k in missing if "code_ffn" in k]
