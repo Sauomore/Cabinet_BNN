@@ -57,7 +57,7 @@ implementation" and is not a contribution.
 | # | condition | status | evidence / how to measure |
 |---|---|---|---|
 | ① | After adding a domain, old-domain performance does not drop | ✅ **measured** | per-domain code tables: forgetting **0.0000**, bit-exact rollback |
-| ② | Adaptation cost is lower than LoRA at matched quality | ⬜ pending | 250 KB/domain vs LoRA r=16 500 KB — cost is known, **quality parity is not** |
+| ② | Adaptation cost is lower than LoRA at matched quality | ◐ **first measurement** | 250 KB vs LoRA r=16 1.66 MB (fp16): **6.6× cheaper**; adaptation gain 0.101 vs 0.150 nats, i.e. ~2/3 of LoRA's — cost holds, **quality parity not yet** (see RESULTS) |
 | ③ | Tokens can be added or edited individually, without retraining the backbone | ⬜ pending | sparse write is implemented (blast radius `k'/k`, 0 other tokens affected); no end-to-end test yet |
 | ④ | It holds on a real task, not only on 5 synthetic domains | ⬜ pending | the ① result is from 3,109 words / 5 synthetic domains |
 
@@ -71,10 +71,10 @@ matched quality**, compare:
 
 | axis | this project | LoRA r=16 |
 |---|---|---|
-| storage per domain | 250 KB | 500 KB |
+| storage per domain | 250 KB | 1.66 MB (fp16, measured) |
 | rollback granularity | **bit-exact** | file-level replacement |
 | code doubles as retrieval key | **yes** (HSH-64, one `popcnt`) | no |
-| quality | **to be measured** | baseline |
+| quality | −0.101 nats on new domain (single seed, 1500 steps) | −0.150 nats |
 
 If quality matches and the other three columns favour this project, the claim is:
 

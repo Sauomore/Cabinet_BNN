@@ -31,6 +31,7 @@ python tools/verify_paper_math.py          # HSH-64 paper propositions, numerica
 | Bidirectional attention relation gate | ✅ implemented, regression-tested — ❌ **but it does not help** (see below) |
 | Code-as-index geometry transfer | ✅ verified (no training needed) |
 | **BNN mechanism wired into the trained LM** | ✅ trained — 6% deficit traced to the **binary activation**; continuous activations: 0.5% (2 seeds), ternary weights: 1.2%. Unstable at ≥6e-4, see RESULTS |
+| Per-domain adaptation: code table vs LoRA | ◐ **first measurement** — 6.6× smaller, ~2/3 of LoRA's adaptation gain (single seed), see RESULTS |
 | MoE-style sparse FFN, code-driven routing | ✅ implemented and tested — ⬜ fair comparison pending |
 | New-token hot-add | ⬜ planned |
 | SFT to conversational ability | ⬜ planned |

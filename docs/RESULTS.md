@@ -200,6 +200,45 @@ cheapest route to parity is continuous activations; quantising the shared basis 
 an option (1.2% loss), the sign activation is not (6.3%). Next: the full token budget, and
 per-token `W_t` quantisation rather than factor quantisation.
 
+#### Per-domain adaptation: code table vs LoRA — first measurement of criterion ②
+
+One trained code+identity backbone (41.6 M, 10,000 steps on `corpus_mixed`, val 6.33) is
+adapted to the belle instruction domain (`data/domain_instruct`, 62 M tokens) for 1500
+steps, batch 8, same data and same budget for both arms. Old-domain val measures
+retention; new-domain val measures adaptation.
+
+| arm | trainable | deploy size | old-domain A | new-domain B |
+|---|---|---|---|---|
+| backbone (no adaptation) | — | — | 6.3317 | 6.2611 |
+| code table, lr 3e-4 | 2.05 M (float shadow) | **250 KB** | 6.3508 (+0.019) | 6.1599 (−0.101) |
+| LoRA r=16, lr 3e-4 | 0.85 M | 1.66 MB (fp16) | 6.3725 (+0.041) | 6.1114 (−0.150) |
+| code table, lr 1e-4 | 2.05 M | 250 KB | 6.3393 (+0.008) | 6.1753 (−0.086) |
+| LoRA r=16, lr 1e-4 | 0.85 M | 1.66 MB | 6.3559 (+0.024) | 6.1313 (−0.130) |
+
+At matched lr and budget the code table gets about **two thirds** of LoRA's adaptation gain
+(−0.101 vs −0.150 nats on the new domain), while costing **6.6× less storage** and drifting
+less on the old domain (+0.019 vs +0.041). So of the two halves of criterion ②, "cheaper"
+holds and "quality parity" does not yet: 0.05 nats is about 5% in perplexity on the new
+domain. Whether more steps close it is unmeasured.
+
+⚠️ Caveats: single seed, one backbone, one "domain" (belle instructions), 1500 adaptation
+steps. The code table's 250 KB is the deploy-time artifact; training uses an 8 MB float
+shadow, so the storage advantage is at deployment, not at training time.
+
+##### Two implementation bugs this experiment exposed
+
+- `sign_patterns()` used `if not param_shadow.requires_grad: return mask` as the
+  `code_no_param` ablation switch. Freezing the base (as the LoRA arm must) therefore
+  silently turned the code model into the ablation — every LoRA run scored 11.4 loss at
+  step 1 instead of 5.8. Replaced by an explicit `use_param` flag; `03_bnn_ablation.py` sets
+  it for the real ablation. Regression test in `selftest_code_fastpath.py`.
+- LoRA injection renames `X.weight` to `X.base.weight`, so `--init-from` against a
+  backbone checkpoint failed (missing 120 / unexpected 40). The loader now remaps those
+  keys; `--lora-rank` remains the only path affected.
+
+**Script / evidence.** `scripts/43_adapt_compare.py`, `scripts/08_train_lm.py
+--init-from --freeze-base --adapt-code-table | --lora-rank 16` ｜ `results/adapt/`
+
 > Note: the `41.6 M` model in the table above is a **standard Transformer** (`ffn_mode=global`)
 > — the 3.011 val_loss predates this parity result.
 

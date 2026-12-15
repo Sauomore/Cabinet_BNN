@@ -181,6 +181,40 @@
 量化共享基矩阵因子是一个选项（1.2% loss），二值激活不是（6.3%）。下一步：跑满 token
 预算；以及量化逐 token 的 `W_t` 而不是因子。
 
+#### 逐域适配：码表 vs LoRA —— ② 号标准的首次测量
+
+同一份 code+identity 基座（41.6M，在 `corpus_mixed` 上训 10000 步，val 6.33），用 belle
+指令域（`data/domain_instruct`，62M token）适配 1500 步、batch 8，两臂同数据同预算。
+旧域 val 测保留，新域 val 测适应。
+
+| 臂 | 可训练 | 部署体积 | 旧域 A | 新域 B |
+|---|---|---|---|---|
+| 基座（未适配） | — | — | 6.3317 | 6.2611 |
+| 码表, lr 3e-4 | 2.05M（float 影子） | **250 KB** | 6.3508 (+0.019) | 6.1599 (−0.101) |
+| LoRA r=16, lr 3e-4 | 0.85M | 1.66 MB (fp16) | 6.3725 (+0.041) | 6.1114 (−0.150) |
+| 码表, lr 1e-4 | 2.05M | 250 KB | 6.3393 (+0.008) | 6.1753 (−0.086) |
+| LoRA r=16, lr 1e-4 | 0.85M | 1.66 MB | 6.3559 (+0.024) | 6.1313 (−0.130) |
+
+同 lr、同预算下，码表拿到 LoRA **约三分之二**的适应增益（新域 −0.101 vs −0.150 nats），
+但**体积只有 1/6.6**，旧域漂移也更小（+0.019 vs +0.041）。所以 ② 的两半里
+「更便宜」成立，「质量持平」尚未成立：0.05 nats 在新域上约合 5% 困惑度。多跑些步数能否
+补上还没测。
+
+⚠️ 前提：单 seed、单基座、单「域」（belle 指令）、适配 1500 步。码表的 250 KB 是部署产物；
+训练时用 8 MB 的 float 影子，所以存储优势在部署侧，不在训练侧。
+
+##### 这个实验暴露的两个实现 bug
+
+- `sign_patterns()` 曾用 `if not param_shadow.requires_grad: return mask` 当 `code_no_param`
+  消融开关。冻结基座（LoRA 臂必须做）于是让码模型悄悄退化成消融 —— 每次 LoRA 训练
+  step 1 的 loss 都是 11.4 而不是 5.8。改为显式 `use_param` 开关，`03_bnn_ablation.py`
+  为真正的消融置位；回归测试在 `selftest_code_fastpath.py`。
+- LoRA 注入把 `X.weight` 改名为 `X.base.weight`，于是 `--init-from` 加载骨干 ckpt 时
+  键对不上（缺失 120 / 多余 40）。加载器现在会做键映射；只影响带 `--lora-rank` 的路径。
+
+**脚本 / 证据**：`scripts/43_adapt_compare.py`、`scripts/08_train_lm.py
+--init-from --freeze-base --adapt-code-table | --lora-rank 16` ｜ `results/adapt/`
+
 > 注意：上表的 `41.6 M` 模型是**标准 Transformer**（`ffn_mode=global`），
 > 3.011 那个数早于本次对照结果。
 
