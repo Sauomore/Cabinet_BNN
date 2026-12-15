@@ -167,13 +167,38 @@ activations — and measured separately, only one of them is expensive.
 batch 8 × ctx 256), not the 817 M of the published baseline. "Parity" here is parity at a
 short budget on a 41.6 M model; whether it survives the full budget is unmeasured.
 
+##### Quantising the weights instead (BitNet b1.58 style)
+
+If the sign activation is the expensive constraint, the opposite trade is to quantise the
+*weights* and keep activations continuous. Weights are rounded to {−1, 0, +1} with per-tensor
+absmean scaling and STE (the b1.58 recipe). On the code path this quantises the shared basis
+factors `U`/`V` — the operands of the two GEMMs — so both GEMMs become "ternary weight ×
+continuous activation".
+
+| arm | weights | activations | val_loss @ 5000 | vs `global` |
+|---|---|---|---|---|
+| `global` | fp32 | continuous | 6.8637 | — |
+| `global` + ternary | ternary | continuous | 6.8680 | **1.001×** |
+| `code` + fp32, identity | fp32 | continuous | 6.8960 | 1.005× |
+| `code` + ternary, identity | ternary | continuous | 6.9493 | 1.012× |
+| `code` + fp32, sign | fp32 | sign | 7.2969 | 1.063× |
+
+Ternary weights are nearly free on the dense model (+0.06% loss), but cost the code path
+about **0.8% more** (6.8960 → 6.9493): the basis factors are shared by all 32,000 tokens, so
+quantising them coarsely is harsher than quantising a dense per-token weight matrix. Even
+so, ternary weights + continuous activations (1.012× loss, 8.9% ppl, 2.6% fewer parameters)
+is far closer to `global` than the binary activation (1.063×, 54% ppl).
+
+⚠️ Two caveats. Same short budget (~10 M tokens) and a single seed for the ternary arms.
+And this quantises the *factors* `U`/`V`; the faithful b1.58 analogue would quantise the
+per-token `W_t`, which needs materialising it in chunks and is a bigger change.
+
 ##### What this changes
 
-The "not worse" criterion **can** be met — but not while the activation stays binary.
-Either the binary activation is dropped (and the BNN framing with it), or its 6% is
-accepted as the price. Next: the full token budget, and whether quantising the *weights*
-(ternary, BitNet-style) instead of the activations recovers the compute saving without
-the 6%.
+The "not worse" criterion **can** be met — but not while the activation stays binary. The
+cheapest route to parity is continuous activations; quantising the shared basis factors is
+an option (1.2% loss), the sign activation is not (6.3%). Next: the full token budget, and
+per-token `W_t` quantisation rather than factor quantisation.
 
 > Note: the `41.6 M` model in the table above is a **standard Transformer** (`ffn_mode=global`)
 > — the 3.011 val_loss predates this parity result.

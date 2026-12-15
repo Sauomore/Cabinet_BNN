@@ -30,7 +30,7 @@ python tools/verify_paper_math.py          # HSH-64 paper propositions, numerica
 | Continual-learning evaluation harness | ✅ done |
 | Bidirectional attention relation gate | ✅ implemented, regression-tested — ❌ **but it does not help** (see below) |
 | Code-as-index geometry transfer | ✅ verified (no training needed) |
-| **BNN mechanism wired into the trained LM** | ✅ trained — 6% deficit traced to the **binary activation**; with continuous activations code weights are within 0.5% of dense (2 seeds). Unstable at ≥6e-4, see RESULTS |
+| **BNN mechanism wired into the trained LM** | ✅ trained — 6% deficit traced to the **binary activation**; continuous activations: 0.5% (2 seeds), ternary weights: 1.2%. Unstable at ≥6e-4, see RESULTS |
 | MoE-style sparse FFN, code-driven routing | ✅ implemented and tested — ⬜ fair comparison pending |
 | New-token hot-add | ⬜ planned |
 | SFT to conversational ability | ⬜ planned |

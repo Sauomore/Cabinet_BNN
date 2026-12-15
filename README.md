@@ -44,7 +44,7 @@ author's previous work): it maps embeddings to a 64-bit code where **Hamming dis
 | MoE-style sparse FFN, code-driven routing | ✅ implemented and tested — ⬜ fair comparison pending |
 | Code-as-index geometry transfer | ✅ verified with no training needed |
 | Language model (41.6 M) | ✅ val_loss 3.0111 / ppl 20.3 |
-| BNN mechanism wired into the trained LM | ✅ trained — the 6% deficit is the **binary activation**; with continuous activations, code-generated weights are within **0.5%** of dense (2 seeds) — see [RESULTS](docs/RESULTS.md) |
+| BNN mechanism wired into the trained LM | ✅ trained — the 6% deficit is the **binary activation**; with continuous activations, code-generated weights are within **0.5%** of dense (2 seeds), and 1.2% with ternary weights — see [RESULTS](docs/RESULTS.md) |
 
 **Documents**
 
