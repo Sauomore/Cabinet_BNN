@@ -57,8 +57,8 @@ implementation" and is not a contribution.
 | # | condition | status | evidence / how to measure |
 |---|---|---|---|
 | ① | After adding a domain, old-domain performance does not drop | ✅ **measured** | per-domain code tables: forgetting **0.0000**, bit-exact rollback |
-| ② | Adaptation cost is lower than LoRA at matched quality | ◐ **first measurement** | 250 KB vs LoRA r=16 1.66 MB (fp16): **6.6× cheaper**; adaptation gain 0.101 vs 0.150 nats, i.e. ~2/3 of LoRA's — cost holds, **quality parity not yet** (see RESULTS) |
-| ③ | Tokens can be added or edited individually, without retraining the backbone | ⬜ pending | sparse write is implemented (blast radius `k'/k`, 0 other tokens affected); no end-to-end test yet |
+| ② | Adaptation cost is lower than LoRA at matched quality | ◐ **first measurement** | 250 KB vs LoRA r=16 1.66 MB: **6.6× cheaper**, gain 0.101 vs 0.150 nats; at *equal* storage LoRA r=2 (208 KB) still adapts more (0.125) — cost holds, **quality parity not yet** (see RESULTS) |
+| ③ | Tokens can be added or edited individually, without retraining the backbone | ◐ **mechanism demo** | single-token edit is localised (1 row changes; absent-token logits bit-identical; bit-exact rollback) and changes behaviour — but only **8 effective bits per token** (k=8; 56 of 64 param columns unused) limit leverage (see RESULTS) |
 | ④ | It holds on a real task, not only on 5 synthetic domains | ⬜ pending | the ① result is from 3,109 words / 5 synthetic domains |
 
 **At the end of the project every row is either ticked or crossed, with the

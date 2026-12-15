@@ -217,9 +217,21 @@ retention; new-domain val measures adaptation.
 
 At matched lr and budget the code table gets about **two thirds** of LoRA's adaptation gain
 (−0.101 vs −0.150 nats on the new domain), while costing **6.6× less storage** and drifting
-less on the old domain (+0.019 vs +0.041). So of the two halves of criterion ②, "cheaper"
-holds and "quality parity" does not yet: 0.05 nats is about 5% in perplexity on the new
-domain. Whether more steps close it is unmeasured.
+less on the old domain (+0.019 vs +0.041).
+
+Storage-matched control — shrinking LoRA keeps its edge:
+
+| arm | storage | new-domain B | ΔB | ΔA |
+|---|---|---|---|---|
+| code table (lr 3e-4) | **250 KB** | 6.1599 | −0.101 | +0.019 |
+| LoRA r=4 | 416 KB | 6.1301 | −0.131 | +0.029 |
+| LoRA r=2 | **208 KB** | 6.1364 | −0.125 | +0.024 |
+
+So of the two halves of criterion ②, "cheaper" holds and "matched quality" does not at this
+budget: at equal storage LoRA r=2 (208 KB) still adapts more than the code table (250 KB),
+−0.125 vs −0.101, with slightly more old-domain drift. The code table has 20× more trainable
+shadow parameters than LoRA r=2 and still adapts less. Whether more steps close it is
+unmeasured.
 
 ⚠️ Caveats: single seed, one backbone, one "domain" (belle instructions), 1500 adaptation
 steps. The code table's 250 KB is the deploy-time artifact; training uses an 8 MB float
@@ -238,6 +250,35 @@ shadow, so the storage advantage is at deployment, not at training time.
 
 **Script / evidence.** `scripts/43_adapt_compare.py`, `scripts/08_train_lm.py
 --init-from --freeze-base --adapt-code-table | --lora-rank 16` ｜ `results/adapt/`
+
+#### Single-token editing — criterion ③, first end-to-end test
+
+`scripts/44_token_edit_demo.py` loads the code+identity backbone, freezes everything and
+edits one token (`北京`, id 2419): only its shadow row is allowed to move.
+
+| property | measured |
+|---|---|
+| only the edited token's weights change | exactly 1 row of `sign_patterns()` differs (2419); the other 31,999 are bit-identical |
+| sequences without the token | logits **bit-identical** (max diff 0.000000) |
+| windows containing the token (10 occurrences) | 718 / 2048 positions change — attention carries the edited hidden state downstream, as expected |
+| single-bit granularity | flipping each of the 8 effective bits moves held-out target loss by +0.007 … +0.653 nats; flipping all 8: +1.020 |
+| gradient edit (fit 64 windows) | in-sample target loss 6.106 → 6.052, held-out 6.165 → 6.172 — does not generalise |
+| rollback | restoring the shadow gives bit-identical logits (max diff 0.000000) |
+
+So at the mechanism level ③ works: the edit is exactly localised, exactly reversible, and
+changes behaviour at the edited token. What does not work yet is *leverage*: none of the 8
+single-bit flips improves held-out loss, so the learned pattern is a local optimum at this
+granularity.
+
+⚠️ The reason is a configuration fact found while running this test: `sign_patterns()` uses
+only the first `k_basis` columns of `param_shadow`. This LM runs with `k_basis=8,
+param_bits=64`, so **each token has 8 effective code bits, not 64** — the other 56 columns
+are dead: changing them cannot affect the forward pass, yet they are counted in the reported
+per-token parameter total (2,048,000 floats, of which 1,792,000 are dead). Raising `k`
+(`k=16` already recovers part of the capacity gap) is the obvious way to give edits more
+leverage.
+
+**Script / evidence.** `scripts/44_token_edit_demo.py` ｜ `results/token_edit/`
 
 > Note: the `41.6 M` model in the table above is a **standard Transformer** (`ffn_mode=global`)
 > — the 3.011 val_loss predates this parity result.
