@@ -144,7 +144,10 @@ def main() -> int:
                     help="只训练 code_table.param_shadow（码表适应臂）")
     # ---- 激活消融（诊断：把「码生成权重」与「二值激活」分开归因）----
     ap.add_argument("--act-mode", default="sign", choices=["sign", "identity"],
-                    help="sign=默认二值激活；identity=绕过二值化（消融）")
+                    help="输出端二值激活：sign=默认；identity=绕过二值化（消融）")
+    ap.add_argument("--code-mode", default=None, choices=["sign", "identity"],
+                    help="码位符号：sign=论文的 ±1 硬码位；identity=连续软码位；"
+                         "缺省跟随 --act-mode（兼容旧命令）")
     # ---- 权重量化（BitNet b1.58 式：三值权重 + 连续激活）----
     ap.add_argument("--weight-quant", default="none", choices=["none", "ternary"],
                     help="ternary=权重三值化（U/V 与 nn.Linear），配合 "
@@ -265,12 +268,17 @@ def main() -> int:
             print("       [注意] 激活模式为 identity —— 这才是 b1.58 的取舍"
                   "（量化权重、不量化激活）")
 
-    # ---- 激活模式（消融开关，必须在第一次前向之前设置）----
-    if getattr(args, "act_mode", "sign") != "sign":
-        from cabinet_bnn.bnn import model as _bnn_model
-        _bnn_model.ACT_MODE = args.act_mode
-        print(f"[消融] 激活模式 = {args.act_mode}"
-              f"（绕过二值化，仅用于归因，不是论文设定）")
+    # ---- 激活 / 码位模式（两个独立开关，必须在第一次前向之前设置）----
+    # 注意：旧代码里 ste_sign 是 binary_activation 的别名 —— ACT_MODE=identity 会同时
+    # 把「输出激活」和「码位 ±1」都去掉，导致归因混淆。现在拆成两个开关：
+    #   ACT_MODE  → binary_activation(y)：FFN 输出是否 sign
+    #   CODE_MODE → code_sign(param_shadow)：码位 p_t 是否 ±1
+    from cabinet_bnn.bnn import model as _bnn_model
+    code_mode = args.code_mode or args.act_mode      # 未显式给 --code-mode 时跟随 --act-mode
+    _bnn_model.ACT_MODE = args.act_mode
+    _bnn_model.CODE_MODE = code_mode
+    if args.act_mode != "sign" or code_mode != "sign":
+        print(f"[消融] ACT_MODE={args.act_mode}（输出激活） ｜ CODE_MODE={code_mode}（码位）")
 
     # ---- 适配器注入（必须在载入 checkpoint 之前，见下方 missing 过滤）----
     if args.lora_rank > 0:

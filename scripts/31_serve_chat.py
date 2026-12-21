@@ -65,6 +65,7 @@ def load_model(ckpt: Path, data_dir: Path, device: torch.device):
     # 还原激活模式（默认 'sign'；k=64 ckpt 是 'identity' 训练的）
     from cabinet_bnn.bnn import model as _bnn_model
     _bnn_model.ACT_MODE = a.get("act_mode", "sign")
+    _bnn_model.CODE_MODE = a.get("code_mode", a.get("act_mode", "sign"))
     model = build_transformer(
         vocab_size=stats["vocab_size"], n_words=stats["vocab_size"],
         preset=a.get("preset", "base"), max_len=a.get("ctx", 256),

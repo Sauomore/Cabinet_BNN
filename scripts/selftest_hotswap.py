@@ -42,6 +42,7 @@ def ok(cond, msg):
 
 def tiny(seed=0):
     bnn_model.ACT_MODE = "identity"
+    bnn_model.CODE_MODE = "identity"
     torch.manual_seed(seed)
     m = build_transformer(vocab_size=128, n_words=128, preset="nano", max_len=32,
                           ffn_mode="code", k_basis=8, rank=4)

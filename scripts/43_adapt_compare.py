@@ -68,6 +68,8 @@ def build_from_ckpt(ckpt_path: Path, data_dir: Path, device):
     a = ck.get("args", {})
 
     bnn_model.ACT_MODE = a.get("act_mode", "sign")
+    # 旧 ckpt 没有 code_mode：历史行为是「码位跟随 act_mode」
+    bnn_model.CODE_MODE = a.get("code_mode", a.get("act_mode", "sign"))
     bnn_quant.WEIGHT_QAT = False
 
     model = build_transformer(

@@ -37,13 +37,22 @@ import torch.nn as nn
 # 激活消融开关（诊断用）：
 #   "sign"     —— 默认，论文设定：前向 b = sign(x) ∈ {−1,+1}
 #   "identity" —— 消融：绕过二值化，让输出保持连续
-# 用途：把「码生成权重」与「二值激活」两个因素分开归因。
+# ⚠️ 这个开关只管「FFN 输出端的二值激活」。
+# 它以前同时管着码位的 ste_sign（因为 ste_sign 曾 = binary_activation 的别名）——
+# 那是归因实验的混淆源：ACT_MODE=identity 当年会同时把「输出激活」和「码位 ±1」都去掉。
+# 现在码位符号由独立的 CODE_MODE 控制（见下）。
 # 由 scripts/08_train_lm.py 的 --act-mode 设置，不在库内全局改动默认值。
 ACT_MODE = "sign"
 
+# 码位开关（与 ACT_MODE 独立）：
+#   "sign"     —— 论文设定：p_t[j] ∈ {−1,+1}，ste_sign 让梯度直通
+#   "identity" —— 连续「软码位」：p_t[j] 直接取 param_shadow 原值（不经 sign）
+# 由 scripts/08_train_lm.py 的 --code-mode 设置（缺省跟随 --act-mode，兼容旧行为）。
+CODE_MODE = "sign"
+
 
 def binary_activation(x: torch.Tensor) -> torch.Tensor:
-    """二值激活 sign(x)，STE 直通。
+    """二值激活 sign(x)，STE 直通（只看 ACT_MODE）。
 
     前向：b = sign(x) ∈ {−1, +1}
     反向：∂b/∂x ≈ 1（直通估计器）
@@ -55,7 +64,15 @@ def binary_activation(x: torch.Tensor) -> torch.Tensor:
     return x + (torch.sign(x) - x).detach()
 
 
-ste_sign = binary_activation      # 别名，与 HSH-64 代码风格统一
+def code_sign(x: torch.Tensor) -> torch.Tensor:
+    """码位符号（只看 CODE_MODE）：sign + STE，或直通成连续软码位。"""
+    if CODE_MODE != "sign":
+        return x
+    return x + (torch.sign(x) - x).detach()
+
+
+# 向后兼容的别名。注意：它现在跟随 CODE_MODE，不再跟随 ACT_MODE。
+ste_sign = code_sign
 
 
 # =====================================================================
