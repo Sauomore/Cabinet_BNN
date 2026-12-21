@@ -249,7 +249,9 @@ shadow, so the storage advantage is at deployment, not at training time.
   keys; `--lora-rank` remains the only path affected.
 
 **Script / evidence.** `scripts/43_adapt_compare.py`, `scripts/08_train_lm.py
---init-from --freeze-base --adapt-code-table | --lora-rank 16` ｜ `results/adapt/`
+--init-from --freeze-base --adapt-code-table `--init-from --freeze-base --adapt-code-table | --lora-rank 16` ｜ `results/adapt/`
+
+> With `k_basis=64` the code/LoRA ratios rise to 98% / 114% — see the k-sweep section below.
 
 #### Single-token editing — criterion ③, first end-to-end test
 
@@ -280,10 +282,68 @@ leverage.
 
 **Script / evidence.** `scripts/44_token_edit_demo.py` ｜ `results/token_edit/`
 
+> With `k_basis=64`, 20 of 64 single-bit flips improve held-out (best −0.051) — see the k-sweep section below.
+
 > Note: the `41.6 M` model in the table above is a **standard Transformer** (`ffn_mode=global`)
 > — the 3.011 val_loss predates this parity result.
 
 **Script / evidence.** `scripts/08_train_lm.py --ffn-mode {global,code} --lr {1e-3,3e-4}` ｜ `results/code_parity_lm.json`, `results/code_parity/`
+
+
+#### Raising `k_basis`: 8 → 16 → 64 — the effective code bits were the bottleneck
+
+The ③ test above found that `sign_patterns()` reads only the first `k_basis` columns of
+`param_shadow`; the LM's default `k_basis=8, param_bits=64` gave each token **8 effective
+code bits** with 56 dead columns. Raising `k` (and lowering `rank` so that `k · rank`, hence
+the basis parameter count, is unchanged) moves every measurement in the same direction.
+
+**Backbone quality** (10,000 steps, lr 3e-4, batch 8, ctx 256, seed 2024, `corpus_mixed`):
+
+| backbone | k / rank | params | effective bits | val_loss A | vs `global` |
+|---|---|---|---|---|---|
+| `global` (dense, continuous act) | — | 41.56 M | — | 6.2010 | — |
+| `code k8 r32` | 8 / 32 | 40.48 M | 8 | 6.3317 | 2.1% worse (−2.6% params) |
+| `code k16 r32` | 16 / 32 | 45.72 M | 16 | 6.2394 | 0.6% worse (+10% params) |
+| `code k64 r8` | 64 / 8 | 45.72 M | **64** | **6.1149** | **1.4% better (+10% params)** |
+
+k16 r32 and k64 r8 have the **same** parameter count (k·r = 512 per layer): 64 basis matrices
+of rank 8 beat 16 of rank 32 by 0.12 nats — it is the number of masks/bits that pays, not
+the rank. (The "0.5% parity" in the section above was a 5000-step budget at k=8; at 10k
+steps k=8 is 2.1% behind dense at −2.6% params, while k64 r8 is 1.4% ahead at +10% params.
+A k=64 run at r=5 ≈ 41.8 M — matched parameters — is the missing point.)
+
+**Criterion ② — per-domain adaptation** (1500 steps to belle instructions, lr 3e-4, from
+each backbone; ΔA = old-domain drift, ΔB = new-domain gain):
+
+| backbone | code table ΔA / ΔB | LoRA r=16 ΔA / ΔB | LoRA r=2 ΔA / ΔB | code / r16 | code / r2 |
+|---|---|---|---|---|---|
+| k8 r32 | +0.019 / −0.101 | +0.041 / −0.150 | +0.024 / −0.125 | 68% | 81% |
+| k16 r32 | +0.020 / −0.109 | +0.039 / −0.138 | +0.025 / −0.116 | 79% | 94% |
+| k64 r8 | +0.026 / **−0.148** | +0.039 / −0.151 | +0.022 / −0.130 | **98%** | **114%** |
+
+At k=64 the code table (250 KB) reaches **98% of LoRA r=16's adaptation gain (1.66 MB)** and
+**114% of the storage-matched LoRA r=2 (208 KB)**, with slightly more old-domain drift than
+r=2 (+0.026 vs +0.022). This is the first configuration where criterion ② ("lower cost at
+matched quality") is met — on a 45.72 M backbone, not the 41.56 M one.
+
+**Criterion ③ — single-token editing** (same harness; 64 train / 32 held-out windows):
+
+| backbone | effective bits | single-bit flips that improve held-out | best flip | gradient edit: train → held-out |
+|---|---|---|---|---|
+| k8 r32 | 8 | 0 / 8 | +0.007 (all worse) | 6.106 → 6.052 / 6.165 → 6.172 |
+| k16 r32 | 16 | 3 / 16 | −0.023 | 5.941 → 5.906 / 5.886 → 6.134 |
+| k64 r8 | 64 | **20 / 64** | **−0.051** | 5.851 → 5.618 / 5.779 → 6.281 |
+
+Editing leverage scales with the bit count (0 → 3 → 20 improving single-bit flips) while the
+mechanism properties stay exact at every k (one row changes, absent-token logits and
+rollback bit-identical). The gradient edit still overfits the 64 training windows at every
+k — with 64 bits it overfits harder (held-out +0.50 nats). That is a property of the edit
+procedure, not of the code format: editing one token by gradient descent on a small set does
+not generalise yet.
+
+**Script / evidence.** `scripts/08_train_lm.py --k-basis {8,16,64} --rank {32,32,8}` ｜
+`results/code_parity/global_10k/`, `results/adapt_k16/`, `results/adapt_k64r8/`,
+`results/adapt/matched_storage.json`, `results/k_sweep_summary.json`
 
 
 #### MoE-style sparse FFN — implemented and tested, but the fair comparison is not yet done
