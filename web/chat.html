@@ -92,6 +92,18 @@
   }
   .presets button:hover{color:var(--fg);border-color:var(--dim)}
   .stat{font-size:11px;color:var(--dim);font-family:ui-monospace,monospace}
+  .hot{
+    max-width:900px; width:100%; margin:10px auto 0; padding:0 24px;
+    display:none; gap:8px; align-items:center; flex-wrap:wrap;
+    font-size:12px; color:var(--dim);
+  }
+  .hot select{
+    background:var(--panel2); color:var(--fg); border:1px solid var(--line);
+    border-radius:8px; padding:5px 8px; font:inherit; font-size:12px;
+  }
+  button.mini{padding:5px 10px; font-size:12px; font-weight:500; border-radius:8px}
+  button.mini.ghost{background:transparent; color:var(--dim); border-color:var(--line); font-weight:400}
+  button.mini.ghost:hover{color:var(--fg); border-color:var(--dim); background:transparent}
 </style>
 </head>
 <body>
@@ -103,13 +115,22 @@
   <span class="badge">基座模型 · 擅长续写，不是问答</span>
 </header>
 
+<div class="hot" id="hotbar">
+  <span>参数热更新</span>
+  <select id="hotSel"></select>
+  <button class="mini" id="hotApply">热切换</button>
+  <button class="mini ghost" id="hotReset">回滚 base</button>
+  <span class="stat" id="hotStat"></span>
+</div>
+
 <div id="chat">
   <div class="msg sys"><div class="who">说明</div><div class="body">这是 41.6M 参数的中文基座模型，训练目标是<b>续写</b>而不是回答问题。
 
 · 直接输入一段开头，它会往下接
 · 想要更像问答，可以写「问：…<br>答：」（语料里有这种结构）
 · 生成结果里的事实<b>不可靠</b>（例如它可能说首都是上海），这是规模限制
-· 每次回答后可以点「继续」让它接着写</div></div>
+· 每次回答后可以点「继续」让它接着写
+· 若加载的是码模型（code 模式），顶部「参数热更新」条可<b>热切换 / 回滚码表</b>（不重启服务）</div></div>
 </div>
 
 <footer>
@@ -241,6 +262,38 @@ function escapeHtml(s){
   return s.replace(/[&<>"']/g, c => (
     {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
+
+// ---- 参数热更新（码表热切换 / 回滚）----
+async function hotRefresh(){
+  try {
+    const r = await fetch('/api/code_tables');
+    if (!r.ok) { $('hotbar').style.display = 'none'; return; }
+    const d = await r.json();
+    $('hotbar').style.display = 'flex';
+    const sel = $('hotSel'), cur = sel.value;
+    sel.innerHTML = d.tables.map(t =>
+      `<option value="${t.name}">${t.name}${t.active ? ' ★' : ''}（${t.note || ''}）</option>`).join('');
+    if ([...sel.options].some(o => o.value === cur)) sel.value = cur;
+    $('hotStat').textContent =
+      `active=${d.active}${d.dirty ? '（已编辑）' : ''} · v${d.version} · ${d.n_tokens}×${d.param_bits} fp32`;
+  } catch(e) { $('hotbar').style.display = 'none'; }
+}
+async function hotPost(path, body){
+  const r = await fetch(path, {method:'POST', headers:{'Content-Type':'application/json'},
+                               body: JSON.stringify(body || {})});
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok || d.ok === false) alert('热更新失败: ' + (d.error || ('HTTP ' + r.status)));
+  return d;
+}
+$('hotApply').onclick = async () => {
+  await hotPost('/api/code_tables/activate', {name: $('hotSel').value});
+  await hotRefresh();
+};
+$('hotReset').onclick = async () => {
+  await hotPost('/api/code_tables/reset');
+  await hotRefresh();
+};
+hotRefresh();
 
 // ---- 事件 ----
 sendBtn.onclick = () => send(false);

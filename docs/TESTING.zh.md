@@ -13,6 +13,7 @@ python scripts/selftest_post_optimize.py   # 贪心翻转：Δ 公式 vs 实测 
 python scripts/selftest_attention.py       # 因果掩码泄漏、KV cache 等价性
 python scripts/selftest_code_ffn.py        # einsum 等价性、批量索引、几何
 python tools/verify_paper_math.py          # HSH-64 论文命题数值核验
+python scripts/selftest_hotswap.py         # 参数热更新：快照 / 翻位 / 回滚 / 多线程
 ```
 
 
@@ -28,6 +29,7 @@ python tools/verify_paper_math.py          # HSH-64 论文命题数值核验
 | **BNN 机制接入已训练的语言模型** | ✅ 已训练 —— 那 6% 已定位到**二值激活**；**k_basis** 是杠杆：k=8→16→64 抬高基座（6.33→6.24→6.11，稠密 6.20@10k；等参数 k64 r5 = 6.2226，差 0.35%）、适配（LoRA r=16 的 68%→79%→98%）与编辑（可改善翻转 0→3→20）；见 RESULTS |
 | 逐域适配：码表 vs LoRA | ✅ **k=64 下达标** —— 250 KB 码表取 LoRA r=16（1.66 MB）增益的 98%、同体积 LoRA r=2 的 114%；k=8 默认时只有 68%/81%，见 RESULTS |
 | 单 token 码位编辑（③） | ◐ **机制演示** —— 局部、位级精确回滚；可改善的单比特翻转随 k 从 0/8→3/16→20/64；梯度编辑仍过拟合，见 RESULTS |
+| **参数热更新（运行时）** | ✅ `CodeTableStore`（`cabinet_bnn/bnn/hotswap.py`）：码表热切换 **2.27 ms**、单 token 翻位 **0.47 ms**、位级精确回滚；31 项自检 + GPU 演示（`results/hot_update_demo.json`）+ 16 项 HTTP 检查；只有 `param_shadow` 可热更新，见 RESULTS |
 | MoE 式稀疏 FFN（码驱动路由） | ✅ 已实现并通过测试 —— ⬜ 公平对比待做 |
 | 双向注意力关系门 | ✅ 已实现、有回归测试 —— ❌ **但实测有害**（见下） |
 | 码作为索引的几何传导 | ✅ 已验证（无需训练） |

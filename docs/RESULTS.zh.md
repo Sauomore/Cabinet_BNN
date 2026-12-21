@@ -318,11 +318,74 @@ k=64 下，码表（250 KB）取得 LoRA r=16（1.66 MB）适应增益的 **98%*
 `results/adapt_k64r5/`、`results/adapt/matched_storage.json`、`results/k_sweep_summary.json`、
 `results/token_edit/edit_v2_big.json`
 
-**采样时发现的加载器缺陷。** `scripts/12_generate.py` 与 `scripts/31_serve_chat.py` 建模型时用
-的是默认 `k_basis=8, rank=32`，载入 `k=16/64` 的 ckpt 会形状不匹配（对话页也就永远服务不了
-k 扫描的模型）。两处现在都从 ckpt 的 `args` 读 `k_basis` / `rank`；旧的 k=8 ckpt 仍可载入。
-采样（`k64 r8`，10k 步）：词沙拉；817M token 的稠密基线对「问：你好，你是谁？\n答：」会接出
-通顺但编造的「您好，我是李华…」—— 它是基座模型，不是指令模型。
+**采样时发现的加载器缺陷（两处）。** (1) `scripts/12_generate.py` 与 `scripts/31_serve_chat.py`
+建模型时用的是默认 `k_basis=8, rank=32`，载入 `k=16/64` 的 ckpt 会形状不匹配；现在都从 ckpt
+的 `args` 读 `k_basis` / `rank`（旧的 k=8 ckpt 仍可载入）。(2) 它们也没恢复 `act_mode`（模块默认
+`sign`），于是 `identity` 训练的 k64 模型第一次采样时用错了激活模式，输出成了词沙拉；现在都按
+`args` 设 `ACT_MODE`。修正后 k64 r8 10k 步基座是局部通顺但跑题/重复的中文（例子见下面热更新一节）；
+817M token 的稠密基线对「问：你好，你是谁？\n答：」会接出通顺但编造的「您好，我是李华…」——
+仍是基座模型，不是指令模型。
+
+
+#### 参数热更新（③ 的运行时）：码表热切换 2.27 ms、翻位 0.47 ms、位级精确回滚
+
+`cabinet_bnn/bnn/hotswap.py`（`CodeTableStore`）把 per-token 表变成**可热更新的参数**。
+这个模型唯一的 per-token 参数是 `param_shadow`（32,000 × 64 fp32 = 8,192,000 字节）。
+快照是它的 CPU 副本；`activate(name)` 就是一次 `copy_` 再加 `refresh_codes()` —— 不重启、
+不重载权重、不重训主干；`reset()` 回到 `base`。`flip_bits(token, bits)` 取反某一行若干位；
+`set_row` 整行替换；`export` / `import_` / `load_checkpoint` 可存盘或直接从训练 ckpt 抽出
+`param_shadow`。所有写操作都拿锁；`31_serve_chat.py` 把生成用的锁（`RLock`）传进来，热更新
+会等在途生成结束，然后毫秒级生效。
+
+**真实权重端到端演示**（`scripts/33_hot_update_demo.py`；k64 r8 基座，10k 步；域表 = ② 的
+`code_table` 臂，belle 指令域 1500 步）：
+
+| 活码表 | val A（corpus_mixed） | val B（domain_instruct） |
+|---|---|---|
+| `base`（开始） | 6.1149 | 6.0505 |
+| `activate("instruct")` 后 | 6.1406 | **5.9025** |
+| `activate("base")` 后 | 6.1149 | 6.0505 |
+
+第二行正好复现 ② 记录的 6.1406 / 5.9025 —— 中间没有重载任何权重；回滚后固定 batch 的
+logits 与初始**逐位相同**（max|Δ| = 0）。延迟（CUDA 同步、中位数）：`activate` **2.27 ms**，
+`flip_bits` **0.47 ms**。
+
+**单 token 热编辑**：`flip_bits(token 2419 = 北京, bit 9)` 只改 `param_shadow` 的 1 个数
+（第 2419 行第 9 列）；32 窗 / 53 个位置的留出目标交叉熵从 5.7791 → 5.7278（**−0.0512**，
+即 ③ 里最好的单比特）；8 个不含该 token 的窗口 logits max|Δ| = 0；8 个含该 token 的窗口中
+718 / 2048 个位置改变。`activate("base")` 后目标 CE 回到 5.7791，logits 逐位复原。
+
+**HTTP API**（`scripts/31_serve_chat.py`；对着真实服务测过 16 项）：
+
+```
+GET  /api/code_tables                        → 状态：tables、active、dirty、version
+POST /api/code_tables/activate  {"name": …}  → 热切换（等当前生成结束）
+POST /api/code_tables/reset
+POST /api/code_tables/flip      {"token": "北京"|2419, "bits": [9]}
+POST /api/code_tables/snapshot  {"name": …, "note": …}
+POST /api/code_tables/load      {"name": …, "path": …}
+```
+
+启动时预载：`python scripts/31_serve_chat.py --ckpt <k64 ckpt> --data-dir data/corpus_mixed
+--hot-table instruct=results/adapt_k64r8/arm_code_table/final.pt`；网页上会出现「参数热更新」
+条（选择码表 → 热切换 / 回滚 base）。
+
+**不能热更新的部分（如实说明）**：只有 `param_shadow` 能。稠密权重（embedding、attention、
+w2）仍需重载 ckpt；能即时变的是 per-token 表。快照是 fp32（每份 8.19 MB），不是 250 KB 的
+符号位导出。而且这两个 k=64 ckpt 是 `--act-mode identity` 训练的：每 token 的 64 个数是连续
+值（软码位），「翻位」= 把一个数取反（即其贡献的符号）；老 `sign` 模式模型里同一个调用翻的
+是 ±1 硬码位。
+
+**路上修掉的两个加载器 bug 之一（另一个是 k_basis/rank，见上）**：`12_generate.py` /
+`31_serve_chat.py` 从 ckpt 恢复了 `k_basis` / `rank`，却没恢复 `act_mode`（模块默认 `sign`）
+—— 于是 identity 训练的码模型被按 sign 模式采样了，输出成了词沙拉。现在两个脚本都会按
+`ckpt["args"]["act_mode"]` 设 `ACT_MODE`。修正后 k64 r8 10k 步基座的输出是**局部通顺但跑题/
+重复**的中文：`人工智能是` → `人工智能产业的重要领域，是人工智能产业。人工智能可以通过自动化、
+人工智能、机器人、工业互联网…`；它仍不听指令。上面 k 扫描一节的采样引用是修复前采的，作废。
+
+**脚本 / 证据**：`scripts/selftest_hotswap.py`（31 项断言，CPU）、`scripts/33_hot_update_demo.py`
+→ `results/hot_update_demo.json`、`cabinet_bnn/bnn/hotswap.py`、`scripts/31_serve_chat.py`、
+`web/chat.html`。
 
 
 #### MoE 式稀疏 FFN —— 已实现并测试，但是尚未完成公平对比测试

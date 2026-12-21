@@ -42,6 +42,7 @@ y      = sign(W_t x) · scale                     二值激活 + STE
 | 码作为索引的几何传导 | ✅ 已验证（无需训练） |
 | 语言模型（41.6 M） | ✅ val_loss 3.0111 / ppl 20.3 |
 | BNN 机制接入已训练的语言模型 | ✅ 已训练 —— 那 6% 来自二值激活；**`k_basis`（有效码位）才是杠杆**：k=8→16→64 同时抬高基座质量、适配对等（达 LoRA 增益的 98%）与编辑杠杆；等参数 k64 r5 落后稠密 0.35%，参数 +10% 时反超 1.4% —— 见 [RESULTS](docs/RESULTS.md) |
+| 参数热更新（运行时） | ✅ 已实现 —— `CodeTableStore`（`cabinet_bnn/bnn/hotswap.py`）：码表热切换 **2.27 ms**、单 token 翻位 **0.47 ms**、位级精确回滚；`31_serve_chat.py` 有 HTTP API；只覆盖 `param_shadow` —— 见 RESULTS |
 
 **文档**
 
@@ -61,7 +62,7 @@ y      = sign(W_t x) · scale                     二值激活 + STE
 | 目标 | 状态 |
 |---|---|
 | **降成本** —— 二值激活、低秩生成权重 | 已有实测数据，见 [RESULTS.zh.md](docs/RESULTS.zh.md) |
-| **参数可编辑** —— 翻一位即改权重；每个领域各存一份码表 | 小规模已验证 |
+| **参数可编辑** —— 翻一位即改权重；每个领域各存一份码表 | 已演示 —— 运行时热切换 / 热翻位 / 位级精确回滚（见 RESULTS） |
 
 > 对持续学习真正重要的是更新的**局部性** —— 见 [设计原理与研究方向](docs/DESIGN.zh.md)。
 
@@ -76,6 +77,7 @@ pip install -r requirements.txt
 python -m cabinet_bnn.paths                      # 检查路径解析
 python scripts/selftest_attention.py             # 4 套回归测试，应全部通过
 python scripts/selftest_moe_ffn.py
+python scripts/selftest_hotswap.py               # 参数热更新自检（CPU，秒级）
 ```
 
 完整流程见 [架构与复现](docs/ARCHITECTURE.zh.md)。

@@ -80,4 +80,10 @@ python scripts/10_eval_lm.py  --ckpt results/lm_base_1ep/final.pt
 python scripts/12_generate.py --ckpt results/lm_base_1ep/final.pt
 python scripts/13_compare_ppl.py
 python scripts/05_make_figures.py
+
+# --- Parameter hot update (after a k=64 code checkpoint + a domain code table exist) ---
+python scripts/selftest_hotswap.py                  # CPU self-test (31 assertions)
+python scripts/33_hot_update_demo.py               # GPU: hot switch / bit flip / rollback on real weights
+python scripts/31_serve_chat.py --ckpt <k64 ckpt> --data-dir data/corpus_mixed \
+    --hot-table instruct=results/adapt_k64r8/arm_code_table/final.pt
 ```

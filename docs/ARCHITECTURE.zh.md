@@ -54,4 +54,10 @@ python scripts/10_eval_lm.py  --ckpt results/lm_base_1ep/final.pt
 python scripts/12_generate.py --ckpt results/lm_base_1ep/final.pt
 python scripts/13_compare_ppl.py
 python scripts/05_make_figures.py
+
+# --- 参数热更新（需已有 k=64 code ckpt + 某域码表）---
+python scripts/selftest_hotswap.py                  # CPU 自检（31 项断言）
+python scripts/33_hot_update_demo.py               # GPU：真实权重上的热切换 / 翻位 / 回滚
+python scripts/31_serve_chat.py --ckpt <k64 ckpt> --data-dir data/corpus_mixed \
+    --hot-table instruct=results/adapt_k64r8/arm_code_table/final.pt
 ```

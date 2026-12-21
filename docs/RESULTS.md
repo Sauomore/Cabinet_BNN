@@ -355,13 +355,85 @@ property of the edit procedure, not of the code format.
 `results/adapt_k64r5/`, `results/adapt/matched_storage.json`, `results/k_sweep_summary.json`,
 `results/token_edit/edit_v2_big.json`
 
-**Loader fix found while sampling the k=64 model.** `scripts/12_generate.py` and
+**Loader fixes found while sampling the k=64 model.** (1) `scripts/12_generate.py` and
 `scripts/31_serve_chat.py` built the model with the default `k_basis=8, rank=32`, so loading a
-`k=16/64` checkpoint raised shape mismatches (and the chat page could never serve the
-k-sweep models). Both now pass `k_basis` / `rank` from the checkpoint's `args`; older k=8
-checkpoints still load. Sample generations (`k64 r8`, 10k steps): word salad; the
+`k=16/64` checkpoint raised shape mismatches; both now pass `k_basis` / `rank` from the
+checkpoint's `args` (older k=8 checkpoints still load). (2) They also never restored `act_mode`
+(module default `sign`), so the `identity`-trained k64 model was first sampled in the wrong
+mode and came out as word salad; both now set `ACT_MODE` from `args`. With the fix the k64 r8
+10k-step backbone is locally fluent but rambling (see the hot-update section below); the
 817M-token dense baseline answers "问：你好，你是谁？\n答：" with a fluent but invented
-"您好，我是李华…" — a base model, not an instruction model.
+"您好，我是李华…" — still a base model, not an instruction model.
+
+
+#### Parameter hot update (runtime for criterion ③): 2.27 ms table switch, 0.47 ms bit flip, bit-exact rollback
+
+`cabinet_bnn/bnn/hotswap.py` (`CodeTableStore`) makes the per-token table a **hot-swappable
+parameter**. The only per-token parameter of this model is `param_shadow`
+(32,000 × 64 fp32 = 8,192,000 bytes). A snapshot is a CPU copy of that tensor;
+`activate(name)` is one `copy_` into the live table followed by `refresh_codes()` — no
+restart, no weight reload, no backbone retrain. `reset()` returns to `base`.
+`flip_bits(token, bits)` negates selected entries of one row; `set_row` replaces a whole
+row; `export` / `import_` / `load_checkpoint` move snapshots to disk or pull `param_shadow`
+straight out of a training checkpoint. All writes take a lock; `31_serve_chat.py` passes
+its generation lock (an `RLock`), so a hot update waits for an in-flight generation to
+finish and then applies in milliseconds.
+
+**End-to-end demo on real weights** (`scripts/33_hot_update_demo.py`; k64 r8 backbone, 10k
+steps; domain table = the ② `code_table` arm, 1500 steps on belle instructions):
+
+| live table | val A (corpus_mixed) | val B (domain_instruct) |
+|---|---|---|
+| `base` (start) | 6.1149 | 6.0505 |
+| `instruct` after `activate("instruct")` | 6.1406 | **5.9025** |
+| `base` after `activate("base")` | 6.1149 | 6.0505 |
+
+The second row reproduces ②'s recorded numbers exactly (6.1406 / 5.9025), with no weight
+reload in between; after rollback a fixed batch's logits are **bit-identical** to the
+start (max|Δ| = 0). Latency (CUDA synchronised, median): `activate` **2.27 ms**,
+`flip_bits` **0.47 ms**.
+
+**Single-token hot edit**: `flip_bits(token 2419 = 北京, bit 9)` changes exactly one number
+of `param_shadow` (row 2419, column 9); held-out target cross-entropy on 32 windows /
+53 positions goes 5.7791 → 5.7278 (**−0.0512**, the best single-bit flip from ③); logits
+on 8 windows without the token: max|Δ| = 0; on 8 windows with the token: 718 / 2048
+positions change. `activate("base")` brings the target CE back to 5.7791 and the logits
+back bit-exactly.
+
+**HTTP API** (`scripts/31_serve_chat.py`; tested against a running server — 16 checks):
+
+```
+GET  /api/code_tables                        → state: tables, active, dirty, version
+POST /api/code_tables/activate  {"name": …}  → hot switch (waits for in-flight generation)
+POST /api/code_tables/reset
+POST /api/code_tables/flip      {"token": "北京"|2419, "bits": [9]}
+POST /api/code_tables/snapshot  {"name": …, "note": …}
+POST /api/code_tables/load      {"name": …, "path": …}
+```
+
+Start with a preloaded table: `python scripts/31_serve_chat.py --ckpt <k64 ckpt>
+--data-dir data/corpus_mixed --hot-table instruct=results/adapt_k64r8/arm_code_table/final.pt`.
+The web page shows a "参数热更新" bar with a table selector, a hot-switch button and a
+rollback button.
+
+**What is *not* hot-swappable (honest scope).** Only `param_shadow` is. The dense weights
+(embedding, attention, w2) still need a checkpoint reload; what changes instantly is the
+per-token table. Snapshots are fp32 (8.19 MB each), not the 250 KB sign-bit export. And
+these k=64 ckpts were trained with `--act-mode identity`: the 64 per-token entries are
+continuous values (a "soft bit"), so "flip a bit" means negating one entry (the sign of
+its contribution); in the older `sign`-mode models the same call flips a ±1 code bit.
+
+**Two loader bugs fixed on the way.** (1) `12_generate.py` / `31_serve_chat.py` restored
+`k_basis` / `rank` but not `act_mode` (module default `sign`), so the `identity`-trained
+k64 models were first sampled with the wrong activation — and came out as word salad. Both
+now set `ACT_MODE` from `ckpt["args"]["act_mode"]`. With that fix the k64 r8 10k-step
+backbone is **locally fluent but rambling** Chinese: `人工智能是` → `人工智能产业的重要领域，
+是人工智能产业。人工智能可以通过自动化、人工智能、机器人、工业互联网…`; it still does not
+follow the prompt. The k-sweep note above quoted the pre-fix sample; that quote is void.
+
+**Scripts / evidence.** `scripts/selftest_hotswap.py` (31 assertions, CPU),
+`scripts/33_hot_update_demo.py` → `results/hot_update_demo.json`,
+`cabinet_bnn/bnn/hotswap.py`, `scripts/31_serve_chat.py`, `web/chat.html`.
 
 
 #### MoE-style sparse FFN — implemented and tested, but the fair comparison is not yet done

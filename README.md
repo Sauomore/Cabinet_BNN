@@ -45,6 +45,7 @@ author's previous work): it maps embeddings to a 64-bit code where **Hamming dis
 | Code-as-index geometry transfer | ✅ verified with no training needed |
 | Language model (41.6 M) | ✅ val_loss 3.0111 / ppl 20.3 |
 | BNN mechanism wired into the trained LM | ✅ trained — binary activation was the 6% deficit; **`k_basis` (effective code bits) was the lever**: k=8→16→64 lifts quality, adaptation parity (98% of LoRA's gain) and edit leverage; at equal parameters code k64 r5 is 0.35% behind dense, at +10% params 1.4% ahead — see [RESULTS](docs/RESULTS.md) |
+| Parameter hot update (runtime) | ✅ implemented — `CodeTableStore` (`cabinet_bnn/bnn/hotswap.py`): code-table hot switch **2.27 ms**, single-token bit flip **0.47 ms**, bit-exact rollback; HTTP API in `31_serve_chat.py`; only `param_shadow` is hot-swappable — see RESULTS |
 
 **Documents**
 
@@ -66,7 +67,7 @@ author's previous work): it maps embeddings to a 64-bit code where **Hamming dis
 | Goal | Status |
 |---|---|
 | **Lower cost** — binary activations, low-rank generated weights | Measured — see [RESULTS.md](docs/RESULTS.md) |
-| **Editable parameters** — flip one bit to change weights; each domain keeps its own code table | Demonstrated on a small scale |
+| **Editable parameters** — flip one bit to change weights; each domain keeps its own code table | Demonstrated — runtime hot switch / hot bit flip / bit-exact rollback (see RESULTS) |
 
 > What actually matters for continual learning is the **locality** of updates — see
 > [Design & Research Direction](docs/DESIGN.md).
@@ -82,6 +83,7 @@ pip install -r requirements.txt
 python -m cabinet_bnn.paths                      # check path resolution
 python scripts/selftest_attention.py             # 4 regression suites, all should pass
 python scripts/selftest_moe_ffn.py
+python scripts/selftest_hotswap.py               # parameter hot update (CPU, seconds)
 ```
 
 Full pipeline: [ARCHITECTURE.md](docs/ARCHITECTURE.md).

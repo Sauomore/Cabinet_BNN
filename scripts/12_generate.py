@@ -64,6 +64,10 @@ def load(ckpt: Path, data_dir: Path, device):
     stats = json.loads((data_dir / "data_stats.json").read_text(encoding="utf-8"))
     ck = torch.load(ckpt, map_location=device, weights_only=False)
     a = ck.get("args", {})
+    # 激活模式也必须还原：默认 ACT_MODE='sign'，而 k=64 的 ckpt 是 --act-mode identity
+    # 训练的；不还原就会以 sign 模式推理，输出全错（静默）。
+    from cabinet_bnn.bnn import model as _bnn_model
+    _bnn_model.ACT_MODE = a.get("act_mode", "sign")
     model = build_transformer(
         vocab_size=stats["vocab_size"], n_words=stats["vocab_size"],
         preset=a.get("preset", "base"), max_len=a.get("ctx", 256),
