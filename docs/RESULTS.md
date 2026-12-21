@@ -355,6 +355,14 @@ property of the edit procedure, not of the code format.
 `results/adapt_k64r5/`, `results/adapt/matched_storage.json`, `results/k_sweep_summary.json`,
 `results/token_edit/edit_v2_big.json`
 
+**Loader fix found while sampling the k=64 model.** `scripts/12_generate.py` and
+`scripts/31_serve_chat.py` built the model with the default `k_basis=8, rank=32`, so loading a
+`k=16/64` checkpoint raised shape mismatches (and the chat page could never serve the
+k-sweep models). Both now pass `k_basis` / `rank` from the checkpoint's `args`; older k=8
+checkpoints still load. Sample generations (`k64 r8`, 10k steps): word salad; the
+817M-token dense baseline answers "问：你好，你是谁？\n答：" with a fluent but invented
+"您好，我是李华…" — a base model, not an instruction model.
+
 
 #### MoE-style sparse FFN — implemented and tested, but the fair comparison is not yet done
 

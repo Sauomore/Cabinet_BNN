@@ -64,6 +64,7 @@ def load_model(ckpt: Path, data_dir: Path, device: torch.device):
         vocab_size=stats["vocab_size"], n_words=stats["vocab_size"],
         preset=a.get("preset", "base"), max_len=a.get("ctx", 256),
         ffn_mode=a.get("ffn_mode", "global"),
+        k_basis=a.get("k_basis", 8), rank=a.get("rank", 32),  # 与 ckpt 一致
     ).to(device)
     missing, unexpected = model.load_state_dict(ck["model"], strict=False)
     model.eval()

@@ -68,6 +68,9 @@ def load(ckpt: Path, data_dir: Path, device):
         vocab_size=stats["vocab_size"], n_words=stats["vocab_size"],
         preset=a.get("preset", "base"), max_len=a.get("ctx", 256),
         ffn_mode=a.get("ffn_mode", "global"),
+        # 权重码配置必须跟 ckpt 一致：k_basis 既是基矩阵个数也是有效码位数，
+        # 默认 k=8/r=32 载入 k=16/64 的 ckpt 会形状不匹配。
+        k_basis=a.get("k_basis", 8), rank=a.get("rank", 32),
     ).to(device)
     model.load_state_dict(ck["model"])
     model.eval()

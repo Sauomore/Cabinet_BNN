@@ -318,6 +318,12 @@ k=64 下，码表（250 KB）取得 LoRA r=16（1.66 MB）适应增益的 **98%*
 `results/adapt_k64r5/`、`results/adapt/matched_storage.json`、`results/k_sweep_summary.json`、
 `results/token_edit/edit_v2_big.json`
 
+**采样时发现的加载器缺陷。** `scripts/12_generate.py` 与 `scripts/31_serve_chat.py` 建模型时用
+的是默认 `k_basis=8, rank=32`，载入 `k=16/64` 的 ckpt 会形状不匹配（对话页也就永远服务不了
+k 扫描的模型）。两处现在都从 ckpt 的 `args` 读 `k_basis` / `rank`；旧的 k=8 ckpt 仍可载入。
+采样（`k64 r8`，10k 步）：词沙拉；817M token 的稠密基线对「问：你好，你是谁？\n答：」会接出
+通顺但编造的「您好，我是李华…」—— 它是基座模型，不是指令模型。
+
 
 #### MoE 式稀疏 FFN —— 已实现并测试，但是尚未完成公平对比测试
 
