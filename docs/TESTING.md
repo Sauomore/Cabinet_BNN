@@ -30,7 +30,7 @@ python tools/verify_paper_math.py          # HSH-64 paper propositions, numerica
 | Continual-learning evaluation harness | ✅ done |
 | Bidirectional attention relation gate | ✅ implemented, regression-tested — ❌ **but it does not help** (see below) |
 | Code-as-index geometry transfer | ✅ verified (no training needed) |
-| **BNN mechanism wired into the trained LM** | ✅ trained — 6% deficit traced to the **binary activation**; **k_basis** was the lever: k=8→16→64 lifts backbone (6.33→6.24→6.11 vs dense 6.20 @10k), adaptation (68%→79%→98% of LoRA r=16) and editing (0→3→20 improving flips); see RESULTS |
+| **BNN mechanism wired into the trained LM** | ✅ trained — 6% deficit traced to the **binary activation**; **k_basis** was the lever: k=8→16→64 lifts backbone (6.33→6.24→6.11 vs dense 6.20 @10k; equal-param k64 r5 = 6.2226, 0.35% behind), adaptation (68%→79%→98% of LoRA r=16) and editing (0→3→20 improving flips); see RESULTS |
 | Per-domain adaptation: code table vs LoRA | ✅ **met at k=64** — 250 KB table gets 98% of LoRA r=16's (1.66 MB) gain and 114% of storage-matched LoRA r=2; 68%/81% at the old k=8 default, see RESULTS |
 | Single-token code editing (③) | ◐ **mechanism demo** — localised, bit-exact rollback; improving single-bit flips 0/8 → 3/16 → 20/64 as k grows; gradient edit still overfits, see RESULTS |
 | MoE-style sparse FFN, code-driven routing | ✅ implemented and tested — ⬜ fair comparison pending |
