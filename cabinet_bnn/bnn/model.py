@@ -47,8 +47,11 @@ ACT_MODE = "sign"
 # 码位开关（与 ACT_MODE 独立）：
 #   "sign"     —— 论文设定：p_t[j] ∈ {−1,+1}，ste_sign 让梯度直通
 #   "identity" —— 连续「软码位」：p_t[j] 直接取 param_shadow 原值（不经 sign）
+#   "tanh"     —— 训练用退火：s = tanh(CODE_BETA · shadow)，β 由训练器从软到硬逐步调大
+#                 （训练完 ckpt 仍记 code_mode="sign"，即最终是硬 ±1 码位）
 # 由 scripts/08_train_lm.py 的 --code-mode 设置（缺省跟随 --act-mode，兼容旧行为）。
 CODE_MODE = "sign"
+CODE_BETA = 500.0          # CODE_MODE=="tanh" 时的温度；训练器逐步调大
 
 
 def binary_activation(x: torch.Tensor) -> torch.Tensor:
@@ -65,10 +68,13 @@ def binary_activation(x: torch.Tensor) -> torch.Tensor:
 
 
 def code_sign(x: torch.Tensor) -> torch.Tensor:
-    """码位符号（只看 CODE_MODE）：sign + STE，或直通成连续软码位。"""
-    if CODE_MODE != "sign":
-        return x
-    return x + (torch.sign(x) - x).detach()
+    """码位符号（只看 CODE_MODE）：sign + STE / 连续软码位 / tanh 退火。"""
+    if CODE_MODE == "sign":
+        return x + (torch.sign(x) - x).detach()
+    if CODE_MODE == "tanh":
+        # 退火：梯度是 tanh 的真实导数（β·sech²(βx)），随 β 增大自动冻结已饱和的位
+        return torch.tanh(x * CODE_BETA)
+    return x
 
 
 # 向后兼容的别名。注意：它现在跟随 CODE_MODE，不再跟随 ACT_MODE。

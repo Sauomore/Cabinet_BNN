@@ -148,6 +148,22 @@ def main() -> int:
     ap.add_argument("--code-mode", default=None, choices=["sign", "identity"],
                     help="码位符号：sign=论文的 ±1 硬码位；identity=连续软码位；"
                          "缺省跟随 --act-mode（兼容旧命令）")
+    ap.add_argument("--gate-init-scale", type=float, default=None,
+                    help="把 CodeWeightLinear.scale 初始化为该值（sign 码位下对齐初始幅度，"
+                         "软码位等效幅度约 0.017）")
+    ap.add_argument("--gate-scale-mult", type=float, default=1.0,
+                    help="在 init-from/resume 载入之后，把 CodeWeightLinear.scale 整体乘该系数"
+                         "（暖启动：软码位→硬 ±1 时乘 mean|p| 以保持前向函数）")
+    ap.add_argument("--shadow-lr-mult", type=float, default=1.0,
+                    help="param_shadow 的 lr 相对 args.lr 的倍数（sign 码位下 STE 噪声调参）")
+    ap.add_argument("--shadow-wd", type=float, default=None,
+                    help="param_shadow 的 weight decay（缺省跟随 --weight-decay）")
+    ap.add_argument("--code-anneal", action="store_true",
+                    help="sign 码位用 tanh(β·shadow) 从软到硬退火训练；最终 ckpt 仍记 code_mode=sign")
+    ap.add_argument("--anneal-beta-start", type=float, default=10.0)
+    ap.add_argument("--anneal-beta-end", type=float, default=500.0)
+    ap.add_argument("--anneal-frac", type=float, default=0.8,
+                    help="β 在前这比例步内几何增长到 end，之后恒定")
     # ---- 权重量化（BitNet b1.58 式：三值权重 + 连续激活）----
     ap.add_argument("--weight-quant", default="none", choices=["none", "ternary"],
                     help="ternary=权重三值化（U/V 与 nn.Linear），配合 "
@@ -279,6 +295,11 @@ def main() -> int:
     _bnn_model.CODE_MODE = code_mode
     if args.act_mode != "sign" or code_mode != "sign":
         print(f"[消融] ACT_MODE={args.act_mode}（输出激活） ｜ CODE_MODE={code_mode}（码位）")
+    if args.code_anneal:
+        _bnn_model.CODE_MODE = "tanh"
+        _bnn_model.CODE_BETA = args.anneal_beta_start
+        print(f"[退火] 码位 tanh(β·shadow)：β {args.anneal_beta_start:g} → {args.anneal_beta_end:g}"
+              f"（前 {args.anneal_frac:.0%} 步几何增长），之后恒定；最终 ckpt 记 code_mode={code_mode}")
 
     # ---- 适配器注入（必须在载入 checkpoint 之前，见下方 missing 过滤）----
     if args.lora_rank > 0:
@@ -333,15 +354,36 @@ def main() -> int:
         print("       [警告] 数据量远低于参数量需求，会严重过拟合。"
               "建议换更小的 preset 或加数据。")
 
+    if args.gate_init_scale is not None:
+        n_sc = 0
+        with torch.no_grad():
+            for m in model.modules():
+                sc = getattr(m, "scale", None)
+                if isinstance(sc, torch.nn.Parameter):
+                    sc.fill_(float(args.gate_init_scale))
+                    n_sc += 1
+        print(f"[初始化] CodeWeightLinear.scale ← {args.gate_init_scale}（{n_sc} 个）")
+
     # ---- 优化器 ----
-    decay, no_decay = [], []
+    decay, no_decay, shadow = [], [], []
     for n_, p in model.named_parameters():
         if not p.requires_grad:
             continue
-        (no_decay if p.ndim < 2 else decay).append(p)
+        if n_.endswith("param_shadow"):
+            shadow.append(p)
+        elif p.ndim < 2:
+            no_decay.append(p)
+        else:
+            decay.append(p)
+    groups = [{"params": decay, "weight_decay": args.weight_decay},
+              {"params": no_decay, "weight_decay": 0.0}]
+    if shadow:
+        wd_s = args.weight_decay if args.shadow_wd is None else args.shadow_wd
+        groups.append({"params": shadow, "weight_decay": wd_s, "lr_mult": args.shadow_lr_mult})
+        if args.shadow_lr_mult != 1.0 or wd_s != args.weight_decay:
+            print(f"[码位优化] param_shadow: lr×{args.shadow_lr_mult}  weight_decay={wd_s}  （其余 lr={args.lr} wd={args.weight_decay}）")
     opt = torch.optim.AdamW(
-        [{"params": decay, "weight_decay": args.weight_decay},
-         {"params": no_decay, "weight_decay": 0.0}],
+        groups,
         lr=args.lr, betas=(0.9, 0.95), eps=1e-8,
     )
     amp_dtype = {"fp16": torch.float16, "bf16": torch.bfloat16,
@@ -448,6 +490,16 @@ def main() -> int:
         start_step = ck["step"]
         print(f"[恢复] 从 step {start_step} 继续")
 
+    if args.gate_scale_mult != 1.0:
+        n_sc = 0
+        with torch.no_grad():
+            for m in model.modules():
+                sc = getattr(m, "scale", None)
+                if isinstance(sc, torch.nn.Parameter):
+                    sc.mul_(float(args.gate_scale_mult))
+                    n_sc += 1
+        print(f"[暖启动] CodeWeightLinear.scale ×= {args.gate_scale_mult}（{n_sc} 个）")
+
     # ---- MoE 路由硬性检查（必须在码与权重都就位之后）----
     # 静默坍缩是本模块最容易出的问题：路由用不对，16 个专家只用 4 个，
     # 而代码不会报任何错。因此在开训前主动断言。
@@ -479,7 +531,11 @@ def main() -> int:
     for step in range(start_step, args.max_steps):
         lr = lr_at(step, args)
         for g in opt.param_groups:
-            g["lr"] = lr
+            g["lr"] = lr * g.get("lr_mult", 1.0)
+        if args.code_anneal:
+            _fr = min(1.0, step / max(1.0, args.anneal_frac * args.max_steps))
+            _bnn_model.CODE_BETA = float(
+                args.anneal_beta_start * (args.anneal_beta_end / args.anneal_beta_start) ** _fr)
 
         opt.zero_grad(set_to_none=True)
         total_loss = 0.0
