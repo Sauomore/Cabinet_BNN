@@ -2,9 +2,18 @@
 
 **English** ｜ [中文](README.zh.md)
 
-> A binary-activation language model whose per-token weights are generated from a
-> **structured 64-bit semantic hash code**, instead of being looked up from a global
+> A small language model whose per-token weights are generated from a **compact per-token
+> code** (64 signed bits in the current config) instead of being looked up from a global
 > weight tensor.
+>
+> ⚠️ **Audit 2026-12-21 — read this first.** The "binary-activation + semantic hash" framing
+> belongs to the original design, not to the headline runs: the k=8→64 sweep, ② and the
+> hot-update numbers were measured with **soft code bits + continuous activations**.
+> A clean 2×2 shows the **±1 code bits are cheap** (+0.0015 nats at k=8) and the **output
+> binary activation** is the expensive part (≈ +0.28–0.40 nats); the hash segment in the LM
+> is a random sign mask (gauge), not HSH-64. With true ±1 code bits at k=64: val **6.2740**
+> (soft 6.1149 / dense 6.2010) and ② is **not met** (67% / 80%) — see
+> [RESULTS → Audit](docs/RESULTS.md).
 
 ### What this is
 
@@ -44,7 +53,7 @@ author's previous work): it maps embeddings to a 64-bit code where **Hamming dis
 | MoE-style sparse FFN, code-driven routing | ✅ implemented and tested — ⬜ fair comparison pending |
 | Code-as-index geometry transfer | ✅ verified with no training needed |
 | Language model (41.6 M) | ✅ val_loss 3.0111 / ppl 20.3 |
-| BNN mechanism wired into the trained LM | ✅ trained — binary activation was the 6% deficit; **`k_basis` (effective code bits) was the lever**: k=8→16→64 lifts quality, adaptation parity (98% of LoRA's gain) and edit leverage; at equal parameters code k64 r5 is 0.35% behind dense, at +10% params 1.4% ahead — see [RESULTS](docs/RESULTS.md) |
+| BNN mechanism wired into the trained LM | ◐ **mixed — see Audit 2026-12-21** — soft-code k64 r8: 10k-step val 6.1149 (dense 6.2010), ② 98% of LoRA r16's gain, but the table is 8.19 MB fp32 and the code bits are continuous. With true ±1 code bits (CODE=sign, ACT=identity): val **6.2740**, ② **67% / 80%** — see [RESULTS](docs/RESULTS.md) |
 | Parameter hot update (runtime) | ✅ implemented — `CodeTableStore` (`cabinet_bnn/bnn/hotswap.py`): code-table hot switch **2.27 ms**, single-token bit flip **0.47 ms**, bit-exact rollback; HTTP API in `31_serve_chat.py`; only `param_shadow` is hot-swappable — see RESULTS |
 
 **Documents**

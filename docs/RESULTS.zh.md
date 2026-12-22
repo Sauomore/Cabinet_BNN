@@ -6,6 +6,80 @@
 它们正是若干设计决策被修改的原因。
 
 
+## ⚠️ 审计 2026-12-21 / 22 —— 我们实际测到的是什么
+
+**结论先行。** 之前 headline 的 k 扫描 / ② / ③ / 热更新数字，全部来自**软码位变体**
+（`ACT_MODE=identity, CODE_MODE=identity`）：每 token 64 维**连续**门控 + 连续 FFN 激活。
+它不是「±1 二值码 + 二值激活」的设计。把两个开关拆开后：
+
+| ACT_MODE（输出） | CODE_MODE（码位） | val @ 5000 步（k=8 r=32，lr 3e-4，seed 2024） |
+|---|---|---|
+| sign（±1） | sign（±1）—— 原版 BNN | 7.2969 |
+| identity | sign（±1） | **6.8975** |
+| sign（±1） | identity（软） | 7.1761 |
+| identity（软） | identity（软）—— 旧「identity 臂」 | 6.8960 |
+| 稠密 `global` | — | 6.8637 |
+
+（效应：**输出 sign +0.28…+0.40 nats；输出连续时码位 sign 只 +0.0015**；输出也为 sign 时码位
+sign +0.1208。旧的「6% 来自二值激活」是在被混淆的对照里得出的：旧 `--act-mode identity`
+同时也把 `ste_sign(param_shadow)` 变成了 identity。结论方向仍然成立——昂贵的是输出端的
+sign——但**码位 sign 才是「码」之所以为码**：`ACT=identity, CODE=sign` 在 k=8 时能以 ≈0 的
+代价保住 ±1 码位。）
+
+**已落地的修复。** (a) `CODE_MODE` 与 `ACT_MODE` 彻底分开（`--code-mode`，提交 `3bd1f4d`）；
+加载器从 ckpt args 恢复两者（旧 ckpt：`code_mode := act_mode`）。(b) `scale` 改回**乘在
+sign 之后**（`y = scale ⊙ sign(W_t x)`）：旧代码先乘 scale 再 sign，sign 模式下
+`sign(scale·y)=sign(scale)·sign(y)`，幅度全丢（旧 sign ckpt 的 scale 全正≈1.0）。修复使
+sign/sign 从 7.2969 → 7.2864（幅度不大）。(c) `33_hot_update_demo.py` 支持
+`--backbone/--arm/--out`。
+
+**被证明是错的 / 说过头的**
+
+- k64 r8 10k 步「headline」ckpt 的 `s = mask⊙p`：mean |s| = **0.017**（从来不是 ±1）。强制
+  sign：val 6.1149 → **9.9582**（只硬化 p）/ **9.4199**（只硬化输出）/ **9.6150**（都硬化）。
+  模型完全依赖连续值。
+- LM 里的 `hash_code` 是随机 64 位；mask 是纯**规范冗余**：把 `p ← mask⊙p` 且 hash 置全 1，
+  `sign_patterns` 与 logits **逐位不变**（max|Δ|=0）。HSH-64 语义码尚未接入 LM。
+- ② 的存储：「250 KB 码表」= `32000×64/8`，对软码位模型是假想的；实际被适配/使用的表是
+  **8.19 MB fp32** 的 `param_shadow`，LoRA r=16 是 1.66 MB → 码表其实大 **4.9×**（不是小
+  6.6×）。只有带符号的 ±1 表才能用 250 KB。
+- `param_code` 训练中从不刷新（k64r8 ckpt 与 `sign(param_shadow)` 一致率仅 75.26%）；只是
+  诊断量，前向不读它。
+
+**修复后的测量（真 ±1 码位：`CODE=sign, ACT=identity`）**
+
+| 模型 | 设定 | val @ 10k 步 |
+|---|---|---|
+| `k64 r8` 软码位（旧 headline） | ACT=identity, CODE=identity | 6.1149 |
+| `k64 r8` ±1 码位（新） | ACT=identity, CODE=sign | **6.2740** |
+| 稠密 `global` | — | 6.2010 |
+
+→ k=64 时 ±1 码位比软码位贵 **+0.159 nats（≈2.6% loss，ppl 451.8 → 530.6）**；比稠密差
+1.18%（参数 +10%）。k=8 时码位 sign 代价 ≈0；STE 代价随 k 增长。
+
+② 在 ±1 码位基座上重跑（同协议，1500 步 belle 指令）：基座 A 6.2740 / B 6.1524 → 码表
+ΔB **−0.0913**（A +0.0468）；LoRA r16 **−0.1354**；LoRA r2 **−0.1141** →
+码表/r16 = **67.4%**，码表/r2 = **80.0%**。**±1 码位下 ② 不达标**（98% / 114–116% 属于
+软码位模型，而它的表是 8.19MB fp32）。
+
+③ / 热更新在 ±1 码位模型上：`flip_bits(2419 北京, bit 9)` → 留出目标 CE 6.1236 → 6.0607
+（**−0.0629** nats）；不含该 token 的 logits Δ=0；回滚逐位精确。`activate("instruct")`
+**1.14 ms**，`flip_bits` **0.37 ms**（中位数）。
+
+**仍然成立的**：机制数学（W_t = Σ s_j U_j V_jᵀ；快路径 ≡ 折叠路径）；局部/可逆编辑；热更新
+运行时；k=8 时二值码位几乎免费；输出二值激活是昂贵约束（与 BitNet b1.58 保留连续激活一致）。
+
+**待解决**：k=64 ±1 码位差距（STE / 调度 / 初始化）；±1 码下 ② 能否追回；LM 的语义 HSH
+hash；存储口径重述。
+
+**证据**：`results/audit_actmode_probe.json`、`results/code_parity/factorial2_summary.json`、
+`results/code_parity/fixrun_summary.json`、`results/code_parity/k64_codesign_arms_summary.json`；
+热更新重跑 `E:\Cabinet-BNN-runs\hot_update_demo_codesign.json`；原始 run 在
+`E:\Cabinet-BNN-runs\k64r8_codesign_10k\`、`k8_signsign_fixedscale_5k\`、`k64r8_codesign_arms\`、
+`results/code_parity/factorial2\`。
+
+
+
 #### HSH-64 码复现（3,109 词，纯 Hamming）
 
 | | Recall@10 | 正样本对距离 | 分离度 |

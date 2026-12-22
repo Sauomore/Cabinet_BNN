@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import importlib.util
+import argparse
 import json
 import statistics
 import sys
@@ -52,15 +53,21 @@ def _load(rel: str, name: str):
 
 
 def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--backbone", type=Path, default=BACKBONE)
+    ap.add_argument("--arm", type=Path, default=ARM)
+    ap.add_argument("--out", type=Path, default=OUT / "hot_update_demo.json")
+    args = ap.parse_args()
+    backbone, arm = args.backbone, args.arm
     t_start = time.time()
     adapt = _load("43_adapt_compare.py", "adapt43")
     edit = _load("44_token_edit_demo.py", "edit44")
     dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
-    if not BACKBONE.exists() or not ARM.exists():
-        raise SystemExit(f"缺少模型：{BACKBONE} / {ARM}")
+    if not backbone.exists() or not arm.exists():
+        raise SystemExit(f"缺少模型：{backbone} / {arm}")
 
-    model, ck = adapt.build_from_ckpt(BACKBONE, DOMAIN_A, dev)
+    model, ck = adapt.build_from_ckpt(backbone, DOMAIN_A, dev)
     model.eval()
     store = CodeTableStore(model)
     bs = int(ck.get("args", {}).get("batch_size", 8))
@@ -88,9 +95,9 @@ def main() -> int:
     L0 = logits_now(xb)
 
     # ---------------------------------------------------------------- ① 热注册 / 热切换
-    arm_ck = torch.load(str(ARM), map_location="cpu", weights_only=False)
+    arm_ck = torch.load(str(arm), map_location="cpu", weights_only=False)
     arm_t = arm_ck["model"]["code_table.param_shadow"].detach().float().cpu().clone()
-    dinfo = store.load_checkpoint("instruct", ARM, note="belle 指令域码表（② 的 code_table 臂，1500 步）")
+    dinfo = store.load_checkpoint("instruct", arm, note="belle 指令域码表（② 的 code_table 臂，1500 步）")
     same = bool(torch.equal(store._snapshots["instruct"], arm_t))
     print(f"\n  load_checkpoint('instruct') → {dinfo['bytes']:,} bytes；与 arm ckpt 的张量逐位相同: {same}")
 
@@ -180,7 +187,7 @@ def main() -> int:
                 "max_ms": round(max(xs), 3), "n": len(xs)}
 
     result = {
-        "backbone": str(BACKBONE), "arm_ckpt": str(ARM), "device": str(dev),
+        "backbone": str(backbone), "arm_ckpt": str(arm), "device": str(dev),
         "k_basis": store.k_basis, "param_bits": store.param_bits,
         "effective_bits": store.effective_bits,
         "param_shadow_bytes": store.n_tokens * store.param_bits * 4,
@@ -207,7 +214,7 @@ def main() -> int:
         },
         "elapsed_s": round(time.time() - t_start, 1),
     }
-    outp = OUT / "hot_update_demo.json"
+    outp = args.out
     outp.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
 
     print("\n" + "=" * 72)

@@ -244,9 +244,18 @@ class CodeWeightLinear(nn.Module):
             a = (x @ V_all.t()).view(*x.shape[:-1], k, r)          # (…, k, r)
             a = a * s.reshape(*s.shape[:-1], k, 1)                 # 按 s_j 加权
             y = a.reshape(*x.shape[:-1], k * r) @ U_all            # (…, d_out)
+        # 论文式：y = scale ⊙ sign(W_t x)  —— scale 乘在 sign 之后。
+        # 旧代码先乘 scale 再 sign：sign 模式下 sign(scale·y) = sign(scale)·sign(y)，
+        # 幅度全丢（实测旧 sign ckpt 的 scale 全正≈1.0 → 等于没乘）。
+        # identity 模式下顺序无关，与旧行为逐位等价。
+        if ACT_MODE == "sign":
+            y = binary_activation(y)
+            if self.scale is not None:
+                y = y * self.scale
+            return y
         if self.scale is not None:
             y = y * self.scale
-        return binary_activation(y)
+        return y
 
     @torch.no_grad()
     def weight_diversity(self, sample: int = 256) -> float:

@@ -6,6 +6,87 @@ All numbers below were produced by the scripts in this repository and are
 reproducible. They are the reason several design decisions were changed.
 
 
+## ⚠️ Audit 2026-12-21 / 22 — what was actually measured
+
+**Bottom line.** The headline k-sweep / ② / ③ / hot-update numbers came from a **soft-code
+variant** (`ACT_MODE=identity, CODE_MODE=identity`): 64-dim continuous per-token gates and
+continuous FFN activation. It is not the "±1 binary code + binary activation" design. After
+separating the two switches and fixing a scale-order bug:
+
+| ACT_MODE (output) | CODE_MODE (code bits) | val @ 5000 steps (k=8 r=32, lr 3e-4, seed 2024) |
+|---|---|---|
+| sign (±1) | sign (±1) — original BNN | 7.2969 |
+| identity | sign (±1) | **6.8975** |
+| sign (±1) | identity (soft) | 7.1761 |
+| identity (soft) | identity (soft) — old "identity" arm | 6.8960 |
+| dense `global` | — | 6.8637 |
+
+(Effects: **output sign +0.28…+0.40 nats; code sign +0.0015 when the output is continuous**,
++0.1208 when the output is sign. The old "6% is the binary activation" claim came from a
+confounded contrast: the old `--act-mode identity` also switched `ste_sign(param_shadow)` to
+identity. Its conclusion survives — the expensive sign is the output one — but the code sign
+is what makes the code a *code*: with `ACT=identity, CODE=sign` you keep ±1 code bits at
+≈zero cost at k=8.)
+
+**Fixes landed.** (a) `CODE_MODE` is independent of `ACT_MODE` (`--code-mode`, commit
+`3bd1f4d`); loaders restore both from ckpt args (legacy ckpts: `code_mode := act_mode`).
+(b) `scale` is applied **after** sign (`y = scale ⊙ sign(W_t x)`) — it used to multiply
+before the sign, so in sign mode `sign(scale·y)=sign(scale)·sign(y)` and the magnitude was
+dead (old sign ckpts had scale ≈ 1.0 all positive). The fix moves sign/sign from 7.2969 to
+7.2864 — small. (c) `33_hot_update_demo.py` accepts `--backbone/--arm/--out`.
+
+**Things that were wrong / over-claimed**
+
+- the k64 r8 10k-step "headline" ckpt has `s = mask⊙p` with mean |s| = **0.017** (never ±1).
+  Forcing the sign: val 6.1149 → **9.9582** (p only) / **9.4199** (output only) / **9.6150**
+  (both). It relies entirely on continuous values.
+- `hash_code` in the LM is a random 64-bit number per token; the mask is a pure **gauge**:
+  replacing `p ← mask⊙p` and hash ← all-ones leaves `sign_patterns` and logits **bit-identical**
+  (max|Δ| = 0). HSH-64 semantic codes are not wired into the LM.
+- ② storage: "250 KB code table" was `32000×64/8` — hypothetical for soft-code models. The
+  live adapted table is the **8.19 MB fp32** `param_shadow`; LoRA r=16 is 1.66 MB → the table
+  was 4.9× *larger*, not 6.6× smaller. (250 KB is legitimate only for signed ±1 tables.)
+- `param_code` is never refreshed during training (75.26 % agreement with `sign(param_shadow)`
+  on the k64r8 ckpt). Diagnostics only; the forward never reads it.
+
+**Post-fix measurements with true ±1 code bits (`CODE=sign, ACT=identity`)**
+
+| model | setting | val @ 10k steps |
+|---|---|---|
+| `k64 r8` soft code (old headline) | ACT=identity, CODE=identity | 6.1149 |
+| `k64 r8` ±1 code bits (new) | ACT=identity, CODE=sign | **6.2740** |
+| dense `global` | — | 6.2010 |
+
+→ at k=64 the ±1 code bits cost **+0.159 nats (≈2.6 % loss, ppl 451.8 → 530.6)** relative to
+soft code; val is 1.18 % worse than dense (with +10 % params). At k=8 the code-sign cost was
+≈0; the STE cost grows with k.
+
+② re-run on the ±1-code backbone (same protocol, 1500 steps to belle instructions):
+backbone A 6.2740 / B 6.1524 → code table ΔB **−0.0913** (A +0.0468); LoRA r16 **−0.1354**;
+LoRA r2 **−0.1141** → code/r16 = **67.4 %**, code/r2 = **80.0 %**.
+**② is not met with ±1 code bits** (98 % / 114–116 % belongs to the soft-code model whose
+table is 8.19 MB fp32).
+
+③ / hot update on the ±1-code model: `flip_bits(2419 北京, bit 9)` moves held-out target CE
+6.1236 → 6.0607 (**−0.0629** nats); absent-token logits Δ = 0; rollback bit-exact.
+`activate("instruct")` **1.14 ms**, `flip_bits` **0.37 ms** (medians).
+
+**Still true:** the mechanism math (W_t = Σ s_j U_j V_jᵀ; fast path ≡ folded path); local /
+reversible edits; the hot-update runtime; binary code bits are cheap at k=8; the output
+binary activation is the expensive constraint (consistent with BitNet b1.58 keeping
+activations continuous).
+
+**Open:** closing the k=64 ±1-code gap (STE / schedule / init); whether ② can be recovered
+under ±1 code; semantic HSH hash for the LM; restating storage.
+
+**Evidence:** `results/audit_actmode_probe.json`, `results/code_parity/factorial2_summary.json`,
+`results/code_parity/fixrun_summary.json`, `results/code_parity/k64_codesign_arms_summary.json`,
+[hot_update_demo (soft code)](../results) and its re-run on the ±1-code model
+(`E:\Cabinet-BNN-runs\hot_update_demo_codesign.json`). Raw runs: `E:\Cabinet-BNN-runs\k64r8_codesign_10k\`,
+`k8_signsign_fixedscale_5k\`, `k64r8_codesign_arms\`, `results/code_parity/factorial2\`.
+
+
+
 #### HSH-64 code reproduction (3,109 words, pure Hamming)
 
 | | Recall@10 | pos-pair dist | separation |

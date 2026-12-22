@@ -5,6 +5,10 @@
 Correctness suites, current implementation status, and the issues that are
 known and not yet fixed.
 
+> ⚠️ **Audit 2026-12-21:** rows below that quote ② (98% / 114–116%) or the k-sweep come from
+> the **soft-code** model. With true ±1 code bits (CODE=sign) ② is 67% / 80% and k64 r8 val is
+> 6.2740. See [RESULTS → Audit](RESULTS.md).
+
 ## Correctness tests
 
 Five regression suites, all passing. They exist because each one caught a bug that
