@@ -105,3 +105,6 @@ _*.py
 # ---- 周报生成脚本（本地私有）
 scripts/38_weekly_summary.py
 
+
+# ---- 项目目标与设计基线（本地私有，不提交）
+docs/PROJECT_GOALS.md
