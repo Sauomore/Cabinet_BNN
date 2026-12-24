@@ -57,9 +57,70 @@ ATTN_CODE_RANK = 32
 #          头 H/2..H−1：param 16 维片段余弦；logits = τ_h · sim；value = 隐状态按头切片（无 Wv/Wo）
 # "C"    : 同 B 的打分，但先用「全 64 维 param 余弦」做因果 top-k 邻居图（ATTN_NATIVE_TOPK），
 #          只在邻居内 softmax（关系码稀疏邻居 / 关系图）
+# "CARA" : 码寻址检索注意力（Code-Addressed Retrieval Attention）——
+#          查询/键都在码空间（hash 位码 ±1 向量 / param 关系码单位方向）做余弦检索，
+#          每头可学温度 τ 初始 = ATTN_NATIVE_TEMP；无 W_K/W_V/W_O，value = 隐状态头切片。
+#          头分配与是否带 W_Q 由 ATTN_CARA_KEYS 决定（"mix" | "hash" | "param" | "static"）。
 ATTN_NATIVE = "none"
 ATTN_NATIVE_TOPK = 16
 ATTN_NATIVE_TEMP = 4.0
+# CARA 键/查询头类型："mix"/"static" 前 H//2 头 = hash 头、其余 = param 头；
+# "hash" 全部 hash 头；"param" 全部 param 头。
+# "static" 不创建 wq：查询直接用 token 自身码方向（零查询参数）；其余模式由 wq(x) 投影。
+# 注意：编码边界 s = 2b − 1（bit 1 → +1，bit 0 → −1），⟨s,t⟩ = 64 − 2·d_H；
+#       不要把 {0,1} 原始位与 {−1,+1} 混在同一内积里。
+ATTN_CARA_KEYS = "mix"
+
+# ---- CARA v2（2026-12-24）：三个相互独立、默认关闭的开关 ----
+# 全关时：不建任何新参数/缓冲区，行为与 state_dict 与旧 CARA 完全一致（旧 ckpt 可载）。
+# 1) ALiBi 式位置 / 近因偏置（只在 _cara_forward 的 softmax 之前）：
+#      logits_h(i,j) += slope_h · (ki − qi) = slope_h · (j − i)   （j ≤ i 时为负距离）
+#    "fixed"   : slope_h = m0·ratio^h，无参数（非持久 buffer，不写进 state_dict）
+#    "learned" : self.cara_alibi_raw (H,)，slope_h = softplus(raw_h)，
+#                初值 raw_h = log(expm1(m0·ratio^h)) 使初值等于 fixed 的 m_h
+#    "off"     : 不建参数、不加项
+ATTN_CARA_ALIBI = "off"
+ATTN_CARA_ALIBI_M0 = 0.30
+ATTN_CARA_ALIBI_RATIO = 0.65
+# 2) 每头标量输出门控：out_h = (att @ v)_h · cara_gate_h；
+#    仅当 ATTN_NATIVE=="CARA" 且 ATTN_CARA_GATE > 0 时建 self.cara_gate (H,)，
+#    初值 = ATTN_CARA_GATE；<= 0（默认 0.0）不建参数、不乘。static 模式同样支持。
+ATTN_CARA_GATE = 0.0
+# 3) 低秩上下文键残差（仅 CARA 且 keys != "static" 且 KEY_CTX=True 时建参数）：
+#      k ← normalize(k + ctx_gamma_h · (x @ ctx_Aᵀ) @ ctx_B_h)
+#    避开 nn.Linear（BNNTransformerLM._init_weights 会把它重置成 N(0,0.02)）。
+ATTN_CARA_KEY_CTX = False
+ATTN_CARA_KEY_RANK = 8
+ATTN_CARA_KEY_GAMMA = 0.05
+
+# ---- CARA v3（2026-12-24 第二轮）：两个新开关（默认关闭）----
+# 1) 可学相对位置查表：每层建 self.cara_relpos (n_heads, rel_max)；
+#    logits_h(i,j) += table[h, clamp(i−j, 0, rel_max−1)]，在因果 mask 前。
+#    init "alibi": table[h,d] = −(m0·ratio^h)·d（m0/ratio 复用 ATTN_CARA_ALIBI_M0/RATIO）；
+#    init "zero" : 全零。与 ATTN_CARA_ALIBI 同时开时两项叠加。
+ATTN_CARA_RELPOS = False
+ATTN_CARA_RELPOS_MAX = 256
+ATTN_CARA_RELPOS_INIT = "alibi"
+# 2) 低秩 V/O 旁路适配器：rank r>0 时每层建
+#    vo_Av (r,d) / vo_Bv (H,D,r) 零初始化 / vo_Ao (r,d) / vo_Bo (d,r) 零初始化；
+#    0 = off；r<0 抛 ValueError。Bv/Bo 零初始化 → 初始输出严格等于旧 CARA。
+ATTN_CARA_VO_RANK = 0
+
+# 新参数初始化用局部 CPU Generator（固定种子 + 层号 + 用途偏移），
+# 不消耗 PyTorch 全局 RNG；因此同 seed 下开关 on/off 不影响其它权重初值。
+_CARA_INIT_SEED = 20261224
+_CARA_INIT_STRIDE = 1009
+_CARA_KIND_CTX_A = 1
+_CARA_KIND_CTX_B = 2
+_CARA_KIND_VO_AV = 3
+_CARA_KIND_VO_AO = 4
+
+
+def _cara_local_rng(layer_idx: int, kind: int) -> torch.Generator:
+    """局部 CPU Generator：跨进程确定、各层不同、不碰全局 RNG。"""
+    g = torch.Generator(device="cpu")
+    g.manual_seed(_CARA_INIT_SEED + int(layer_idx) * _CARA_INIT_STRIDE + int(kind))
+    return g
 
 
 # =====================================================================
@@ -121,7 +182,8 @@ class CausalSelfAttention(nn.Module):
                  use_rope: bool = True, max_len: int = 512,
                  relation_gate: bool = False, n_relation: int = 0,
                  relation_dim: int = 16, relation_heads: int = 1,
-                 code_table: WeightCodeTable | None = None):
+                 code_table: WeightCodeTable | None = None,
+                 layer_idx: int = 0):
         super().__init__()
         assert d_model % n_heads == 0, f"d_model({d_model}) 必须能被 n_heads({n_heads}) 整除"
         self.d_model = d_model
@@ -137,6 +199,93 @@ class CausalSelfAttention(nn.Module):
             assert code_table is not None, "ATTN_NATIVE 需要 code_table"
             self.native_tau = nn.Parameter(torch.full((n_heads,), float(ATTN_NATIVE_TEMP)))
             # 注意：B/C 没有全局 wq/wk/wv/wo；value 用隐状态按头切片
+            if ATTN_NATIVE == "CARA":
+                if ATTN_CARA_KEYS not in ("mix", "hash", "param", "static"):
+                    raise ValueError(f"未知 ATTN_CARA_KEYS: {ATTN_CARA_KEYS}")
+                _vo_rank = int(ATTN_CARA_VO_RANK)
+                if _vo_rank < 0:
+                    raise ValueError(f"ATTN_CARA_VO_RANK 必须 >= 0，收到 {_vo_rank}")
+                if ATTN_CARA_KEYS != "static":
+                    # CARA 唯一新增注意力参数：每头 64 维码空间的查询投影。
+                    # base/tiny/small 下 d_model == n_heads*64，等价 nn.Linear(d_model, d_model)
+                    # （base: 512×512）。nano 的 head_dim=32≠64，按「每头 64 列」输出 n_heads*64，
+                    # 否则 32 维查询无法与 64 维码键做内积。
+                    self.wq = nn.Linear(d_model, n_heads * 64, bias=False)
+                # ---- CARA v2 开关（默认全关 → 不建任何参数/缓冲区，state_dict 不变）----
+                if ATTN_CARA_ALIBI not in ("off", "fixed", "learned"):
+                    raise ValueError(f"未知 ATTN_CARA_ALIBI: {ATTN_CARA_ALIBI}")
+                if ATTN_CARA_ALIBI != "off":
+                    m0 = float(ATTN_CARA_ALIBI_M0)
+                    ratio = float(ATTN_CARA_ALIBI_RATIO)
+                    # 用 float64 算初值再落 float32，保证 softplus(raw) 与 fixed 斜率误差极小
+                    m_init = m0 * (ratio ** torch.arange(n_heads, dtype=torch.float64))
+                    if ATTN_CARA_ALIBI == "fixed":
+                        # 非持久 buffer：不写进 state_dict，但随 .to(device) 迁移
+                        self.register_buffer("cara_alibi_slopes",
+                                             m_init.to(torch.float32), persistent=False)
+                    else:
+                        # raw_h = log(expm1(m_h))  =>  softplus(raw_h) == m_h。
+                        # m0=0（或负）时 expm1(0)=0 → log(0)=-inf；截到极小正数保证有限。
+                        m_pos = m_init.clamp_min(1e-8)
+                        raw = torch.log(torch.expm1(m_pos)).to(torch.float32)
+                        self.cara_alibi_raw = nn.Parameter(raw)
+                if float(ATTN_CARA_GATE) > 0:
+                    # 每头标量输出门控（static 也支持）
+                    self.cara_gate = nn.Parameter(
+                        torch.full((n_heads,), float(ATTN_CARA_GATE)))
+                if ATTN_CARA_KEY_CTX:
+                    if ATTN_CARA_KEYS == "static":
+                        # static 无 W_K（键 = token 自身码方向）：忽略不建；
+                        # 提示在 BNNTransformerLM.__init__ 与 08_train_lm 的 [CARA] 行里给出。
+                        pass
+                    else:
+                        rank = int(ATTN_CARA_KEY_RANK)
+                        if rank < 1:
+                            raise ValueError(f"ATTN_CARA_KEY_RANK 必须 >= 1，收到 {rank}")
+                        # 不用 nn.Linear：_init_weights 会把 Linear 重置为 N(0,0.02)。
+                        # ctx_A (rank,d) → z = x @ Aᵀ 每维 std≈1；
+                        # ctx_B (H,rank,64) → 每头把 rank 维映射到 64 维码/查询空间。
+                        # 用局部 Generator：不消耗全局 RNG，各层/各用途流不同且确定。
+                        g_a = _cara_local_rng(layer_idx, _CARA_KIND_CTX_A)
+                        g_b = _cara_local_rng(layer_idx, _CARA_KIND_CTX_B)
+                        self.ctx_A = nn.Parameter(
+                            torch.randn(rank, d_model, generator=g_a, device="cpu")
+                            / math.sqrt(d_model))
+                        self.ctx_B = nn.Parameter(
+                            torch.randn(n_heads, rank, 64, generator=g_b, device="cpu")
+                            / math.sqrt(rank))
+                        self.ctx_gamma = nn.Parameter(
+                            torch.full((n_heads,), float(ATTN_CARA_KEY_GAMMA)))
+                # ---- CARA v3：可学相对位置查表 ----
+                if ATTN_CARA_RELPOS:
+                    if ATTN_CARA_RELPOS_INIT not in ("alibi", "zero"):
+                        raise ValueError(
+                            f"未知 ATTN_CARA_RELPOS_INIT: {ATTN_CARA_RELPOS_INIT}")
+                    rel_max = int(ATTN_CARA_RELPOS_MAX)
+                    if rel_max < 1:
+                        raise ValueError(f"ATTN_CARA_RELPOS_MAX 必须 >= 1，收到 {rel_max}")
+                    if ATTN_CARA_RELPOS_INIT == "alibi":
+                        m0 = float(ATTN_CARA_ALIBI_M0)
+                        ratio = float(ATTN_CARA_ALIBI_RATIO)
+                        slopes = m0 * (ratio ** torch.arange(n_heads, dtype=torch.float64))
+                        dists = torch.arange(rel_max, dtype=torch.float64)
+                        table = -(slopes[:, None] * dists[None, :])
+                        self.cara_relpos = nn.Parameter(table.to(torch.float32))
+                    else:
+                        self.cara_relpos = nn.Parameter(torch.zeros(n_heads, rel_max))
+                # ---- CARA v3：低秩 V/O 旁路适配器 ----
+                if _vo_rank > 0:
+                    g_av = _cara_local_rng(layer_idx, _CARA_KIND_VO_AV)
+                    g_ao = _cara_local_rng(layer_idx, _CARA_KIND_VO_AO)
+                    self.vo_Av = nn.Parameter(
+                        torch.randn(_vo_rank, d_model, generator=g_av, device="cpu")
+                        / math.sqrt(d_model))
+                    self.vo_Bv = nn.Parameter(
+                        torch.zeros(n_heads, self.head_dim, _vo_rank))
+                    self.vo_Ao = nn.Parameter(
+                        torch.randn(_vo_rank, d_model, generator=g_ao, device="cpu")
+                        / math.sqrt(d_model))
+                    self.vo_Bo = nn.Parameter(torch.zeros(d_model, _vo_rank))
         elif ATTN_CODE_ON:
             assert code_table is not None, "ATTN_CODE_ON 需要 code_table"
             rk = int(ATTN_CODE_RANK)
@@ -291,6 +440,122 @@ class CausalSelfAttention(nn.Module):
         out = (att @ v).transpose(1, 2).reshape(B, L, d)
         return out, None
 
+    # ---- CARA：码寻址检索注意力（Code-Addressed Retrieval Attention）----
+    def _cara_codes(self, ids: torch.Tensor):
+        """返回 (hb, pfu)，形状 (..., 64)。
+
+        hb  : hash 位码低 64 位做 {0,1} → {−1,+1} 编码 s = 2b − 1 后按 ids 索引；
+              因此 ⟨s_a, s_b⟩ = 64 − 2·d_H（d_H 为低 64 位汉明距离）。
+        pfu : param_shadow.float() 逐 token L2 归一化后的单位关系码方向，按 ids 索引。
+        ids 可为 (B, L) 或 (M,)。
+        """
+        tab = self._code_table_ref
+        hc = tab.hash_code                                    # int64，(N,)
+        shifts = torch.arange(64, device=hc.device)
+        hb = (((hc.unsqueeze(1) >> shifts.unsqueeze(0)) & 1).float() * 2.0 - 1.0)
+        hb = hb[ids]                                          # (...,64) ∈ {−1,+1}
+        pfu = F.normalize(tab.param_shadow.float(), dim=-1, eps=1e-8)
+        pfu = pfu[ids]                                        # (...,64) 单位方向
+        return hb, pfu
+
+    def _cara_forward(self, x: torch.Tensor, token_ids: torch.Tensor | None,
+                      kv_cache: dict | None):
+        """CARA 前向：查询/键均为单位方向，cos = ⟨q, k⟩，logits = τ_h · cos。
+
+        value 仍为隐状态按头切片，无 W_V/W_O；暂不支持 KV cache。
+        """
+        if kv_cache is not None:
+            raise RuntimeError("ATTN_NATIVE(CARA) 暂不支持 KV cache")
+        assert token_ids is not None, "ATTN_NATIVE(CARA) 需要 token_ids"
+        B, L, d = x.shape
+        H = self.n_heads
+        D = self.head_dim
+        # key_ctx 启用时 token_ids 长度必须精确等于查询位置数 L（不可先切末 L 位）；
+        # 关 key_ctx 时保留旧行为（长于 L 取末 L 位）。static 无 ctx_A 不触发。
+        if (getattr(self, "ctx_A", None) is not None
+                and token_ids.shape[1] != L):
+            raise ValueError(
+                f"CARA key_ctx 要求 token_ids 长度 == 查询位置数 L，"
+                f"收到 token_ids 长度 {token_ids.shape[1]} 与 L {L}")
+        ids = token_ids[:, -L:] if token_ids.shape[1] != L else token_ids
+        Lk = ids.shape[1]
+        mode = ATTN_CARA_KEYS
+        if mode == "hash":
+            head_is_hash = torch.ones(H, dtype=torch.bool, device=x.device)
+        elif mode == "param":
+            head_is_hash = torch.zeros(H, dtype=torch.bool, device=x.device)
+        else:                                                 # "mix" / "static"
+            hs = H // 2
+            head_is_hash = torch.arange(H, device=x.device) < hs
+        hb, pfu = self._cara_codes(ids)                       # (B,Lk,64)
+        hb = hb.to(x.dtype)
+        pfu = pfu.to(x.dtype)
+        k_hash = F.normalize(hb, dim=-1, eps=1e-8)            # ±1 向量 / 8（已单位化）
+        k_param = pfu                                         # 单位方向
+        sel = head_is_hash.view(1, H, 1, 1)
+        k = torch.where(sel, k_hash.unsqueeze(1), k_param.unsqueeze(1))   # (B,H,Lk,64)
+        # ---- CARA v2：低秩上下文键残差（仅非 static 时构造了 ctx_*；static 忽略）----
+        if getattr(self, "ctx_A", None) is not None:
+            rank = self.ctx_A.shape[0]
+            z = torch.matmul(x.reshape(-1, d), self.ctx_A.t()).view(B, L, rank)
+            # ctx_B 形状 (H,rank,64)：z(B,L,rank) @ B_h(rank,64) → 每头 (B,L,64)
+            ctx = torch.matmul(z.unsqueeze(1), self.ctx_B)     # (B,H,L,64)
+            ctx = ctx.to(k.dtype) * self.ctx_gamma.view(1, H, 1, 1).to(k.dtype)
+            k = F.normalize(k + ctx, dim=-1, eps=1e-8)
+        if mode == "static":
+            # 零查询参数：hash 头查询 = 本 token 的 hash 方向；param 头 = 本 token 的 param 方向
+            q = torch.where(sel, k_hash.unsqueeze(1), k_param.unsqueeze(1))
+        else:
+            q = self.wq(x).view(B, L, H, 64).transpose(1, 2)  # (B,H,L,64)
+            q = F.normalize(q, dim=-1, eps=1e-8)
+        cos = torch.matmul(q, k.transpose(-2, -1))            # (B,H,L,Lk)
+        logits = cos * self.native_tau.view(1, H, 1, 1)
+        qi = torch.arange(L, device=x.device).unsqueeze(1)
+        ki = torch.arange(Lk, device=x.device).unsqueeze(0)
+        # ---- CARA v2：ALiBi 式近因偏置（softmax 前；ki−qi = j−i ≤ 0 对 j≤i）----
+        alibi_raw = getattr(self, "cara_alibi_raw", None)
+        if alibi_raw is not None:
+            slopes = F.softplus(alibi_raw).to(logits.dtype)
+        else:
+            slopes = getattr(self, "cara_alibi_slopes", None)
+            if slopes is not None:
+                slopes = slopes.to(logits.dtype)
+        if slopes is not None:
+            logits = logits + slopes.view(1, H, 1, 1) * (ki - qi).to(logits.dtype)
+        # ---- CARA v3：可学相对位置查表（softmax 前；i−j = qi−ki）----
+        relpos = getattr(self, "cara_relpos", None)
+        if relpos is not None:
+            max_d = relpos.shape[1] - 1
+            dist_rel = (qi - ki).clamp(min=0, max=max_d)
+            logits = logits + relpos[:, dist_rel].unsqueeze(0).to(logits.dtype)
+        future = ki > qi                                      # True = 屏蔽
+        logits = logits.masked_fill(future.unsqueeze(0).unsqueeze(0), float("-inf"))
+        att = F.softmax(logits, dim=-1)
+        att = torch.nan_to_num(att, nan=0.0)
+        att = self.dropout(att)
+        v = x.view(B, L, H, D).transpose(1, 2)                # (B,H,L,D)
+        # ---- CARA v3：低秩 V 旁路（Bv 零初始化 → 初始 Δ=0）----
+        vo_av = getattr(self, "vo_Av", None)
+        if vo_av is not None:
+            r_vo = vo_av.shape[0]
+            z_v = torch.matmul(x.reshape(-1, d), vo_av.t()).view(B, L, r_vo)
+            dv = torch.einsum("blr,hdr->bhld",
+                              z_v.to(self.vo_Bv.dtype), self.vo_Bv)
+            v = v + dv.to(v.dtype)
+        out = att @ v                                         # (B,H,L,D)
+        # ---- CARA v2：每头标量输出门控（>0 时构造了 cara_gate）----
+        cara_gate = getattr(self, "cara_gate", None)
+        if cara_gate is not None:
+            out = out * cara_gate.view(1, H, 1, 1).to(out.dtype)
+        out = out.transpose(1, 2).reshape(B, L, d)
+        # ---- CARA v3：低秩 O 旁路（Bo 零初始化 → 初始 Δ=0；作用于门控后的 out）----
+        vo_ao = getattr(self, "vo_Ao", None)
+        if vo_ao is not None:
+            u_o = torch.matmul(out, vo_ao.t())                 # (B,L,r)
+            d_o = torch.matmul(u_o.to(self.vo_Bo.dtype), self.vo_Bo.t())
+            out = out + d_o.to(out.dtype)
+        return out, None
+
     def forward(self, x: torch.Tensor, kv_cache: dict | None = None,
                 return_cache: bool = False, token_ids: torch.Tensor | None = None):
         """
@@ -301,6 +566,8 @@ class CausalSelfAttention(nn.Module):
         """
         B, L, _ = x.shape
         H, D = self.n_heads, self.head_dim
+        if ATTN_NATIVE == "CARA":
+            return self._cara_forward(x, token_ids, kv_cache)
         if ATTN_NATIVE != "none":
             return self._native_forward(x, token_ids, kv_cache)
         offset = 0 if kv_cache is None else kv_cache["k"].shape[-2]
@@ -413,14 +680,15 @@ class CodeTransformerBlock(nn.Module):
                  relation_gate: bool = False, n_relation: int = 0,
                  relation_dim: int = 16, relation_heads: int = 1,
                  moe_d_ff: int = 256, moe_k: int = 16,
-                 moe_k_active: int = 4, moe_rank: int = 16):
+                 moe_k_active: int = 4, moe_rank: int = 16,
+                 layer_idx: int = 0):
         super().__init__()
         self.norm1 = nn.RMSNorm(d_model) if hasattr(nn, "RMSNorm") else nn.LayerNorm(d_model)
         self.attn = CausalSelfAttention(
             d_model, n_heads, dropout, use_rope, max_len,
             relation_gate=relation_gate, n_relation=n_relation,
             relation_dim=relation_dim, relation_heads=relation_heads,
-            code_table=code_table)
+            code_table=code_table, layer_idx=layer_idx)
         self.norm2 = nn.RMSNorm(d_model) if hasattr(nn, "RMSNorm") else nn.LayerNorm(d_model)
 
         self.ffn_mode = ffn_mode
@@ -581,9 +849,13 @@ class BNNTransformerLM(nn.Module):
                                  relation_heads=cfg.relation_heads,
                                  moe_d_ff=cfg.moe_d_ff, moe_k=cfg.moe_k,
                                  moe_k_active=cfg.moe_k_active,
-                                 moe_rank=cfg.moe_rank)
-            for _ in range(cfg.n_layers)
+                                 moe_rank=cfg.moe_rank,
+                                 layer_idx=i)
+            for i in range(cfg.n_layers)
         ])
+        if (ATTN_NATIVE == "CARA" and ATTN_CARA_KEY_CTX
+                and ATTN_CARA_KEYS == "static"):
+            print("[CARA] ATTN_CARA_KEY_CTX=True 在 keys='static' 下被忽略（不建 ctx_* 参数）")
         self.norm_f = nn.RMSNorm(d) if hasattr(nn, "RMSNorm") else nn.LayerNorm(d)
         self.head_mode = getattr(cfg, "head_mode", "linear")
         if self.head_mode == "code":

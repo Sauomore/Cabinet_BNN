@@ -78,6 +78,18 @@ def build_from_ckpt(ckpt_path: Path, data_dir: Path, device):
     bnn_attn.ATTN_NATIVE = a.get("attn_native", "none")
     bnn_attn.ATTN_NATIVE_TOPK = int(a.get("attn_native_topk", 16))
     bnn_attn.ATTN_NATIVE_TEMP = float(a.get("attn_native_temp", 4.0))
+    bnn_attn.ATTN_CARA_KEYS = a.get("attn_cara_keys", "mix")
+    bnn_attn.ATTN_CARA_ALIBI = a.get("attn_cara_alibi", "off")
+    bnn_attn.ATTN_CARA_ALIBI_M0 = float(a.get("attn_cara_alibi_m0", 0.30))
+    bnn_attn.ATTN_CARA_ALIBI_RATIO = float(a.get("attn_cara_alibi_ratio", 0.65))
+    bnn_attn.ATTN_CARA_GATE = float(a.get("attn_cara_gate", 0.0))
+    bnn_attn.ATTN_CARA_KEY_CTX = bool(a.get("attn_cara_key_ctx", False))
+    bnn_attn.ATTN_CARA_KEY_RANK = int(a.get("attn_cara_key_rank", 8))
+    bnn_attn.ATTN_CARA_KEY_GAMMA = float(a.get("attn_cara_key_gamma", 0.05))
+    bnn_attn.ATTN_CARA_RELPOS = bool(a.get("attn_cara_relpos", False))
+    bnn_attn.ATTN_CARA_RELPOS_MAX = int(a.get("attn_cara_relpos_max", 256))
+    bnn_attn.ATTN_CARA_RELPOS_INIT = a.get("attn_cara_relpos_init", "alibi")
+    bnn_attn.ATTN_CARA_VO_RANK = int(a.get("attn_cara_vo_rank", 0))
     bnn_quant.WEIGHT_QAT = False
 
     model = build_transformer(

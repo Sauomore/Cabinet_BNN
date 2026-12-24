@@ -173,10 +173,39 @@ def main() -> int:
     ap.add_argument("--attn-code-rank", type=int, default=32)
     ap.add_argument("--head-mode", default="linear", choices=["linear", "code"],
                     help="输出头：linear=tied embed（旧）；code=两层推理头（hash 位码 + param 关系码相似度）")
-    ap.add_argument("--attn-native", default="none", choices=["none", "B", "C"],
-                    help="B=纯码距注意力；C=关系码 top-k 稀疏邻居图（均无全局 Q/K/V/O 投影）")
+    ap.add_argument("--attn-native", default="none", choices=["none", "B", "C", "CARA"],
+                    help="B=纯码距注意力；C=关系码 top-k 稀疏邻居图（均无全局 Q/K/V/O 投影）；"
+                         "CARA=码寻址检索注意力（见 --attn-cara-keys）")
     ap.add_argument("--attn-native-topk", type=int, default=16)
     ap.add_argument("--attn-native-temp", type=float, default=4.0)
+    ap.add_argument("--attn-cara-keys", default="mix", choices=["mix", "hash", "param", "static"],
+                    help="CARA 键/查询头类型：mix=前 H//2 头 hash 码、其余 param 关系码；"
+                         "hash=全 hash；param=全 param；static=同 mix 但查询用 token 自身码方向（无 W_Q）")
+    # ---- CARA v2 开关（相互独立、默认全关；关闭时行为与旧 CARA 完全一致）----
+    ap.add_argument("--attn-cara-alibi", default="off", choices=["off", "fixed", "learned"],
+                    help="CARA ALiBi 式距离偏置：off=关；fixed=固定斜率 m0·ratio^h；"
+                         "learned=每层 H 个可学斜率 raw_h（初值等效 fixed）")
+    ap.add_argument("--attn-cara-alibi-m0", type=float, default=0.30,
+                    help="ALiBi 斜率基准 m0（h=0 头）；learned 下为初值")
+    ap.add_argument("--attn-cara-alibi-ratio", type=float, default=0.65,
+                    help="ALiBi 头间斜率比例 ratio：m_h = m0·ratio^h")
+    ap.add_argument("--attn-cara-gate", type=float, default=0.0,
+                    help="CARA 每头标量输出门控初值；<=0 关闭（不建参数、不乘）")
+    ap.add_argument("--attn-cara-key-ctx", action="store_true",
+                    help="CARA 低秩上下文键残差（仅非 static 生效；static 忽略不建参数）")
+    ap.add_argument("--attn-cara-key-rank", type=int, default=8,
+                    help="上下文键残差低秩维数 rank")
+    ap.add_argument("--attn-cara-key-gamma", type=float, default=0.05,
+                    help="上下文键残差幅度初值 gamma_h（每头标量）")
+    # ---- CARA v3 开关（相互独立、默认全关；关闭时行为/state_dict 与旧 CARA 完全一致）----
+    ap.add_argument("--attn-cara-relpos", action="store_true",
+                    help="CARA 可学相对位置查表（每层 (H, rel_max)；初值 alibi 等价固定斜率表）")
+    ap.add_argument("--attn-cara-relpos-max", type=int, default=256,
+                    help="相对位置查表长度（最大距离 + 1）")
+    ap.add_argument("--attn-cara-relpos-init", default="alibi", choices=["alibi", "zero"],
+                    help="相对位置表初值：alibi = -(m0·ratio^h)·d；zero = 全零")
+    ap.add_argument("--attn-cara-vo-rank", type=int, default=0,
+                    help="CARA 低秩 V/O 旁路适配器 rank：0=关；>0 启用（Bv/Bo 零初始化）；<0 报错")
     # ---- 权重量化（BitNet b1.58 式：三值权重 + 连续激活）----
     ap.add_argument("--weight-quant", default="none", choices=["none", "ternary"],
                     help="ternary=权重三值化（U/V 与 nn.Linear），配合 "
@@ -270,14 +299,48 @@ def main() -> int:
     _bnn_attn.ATTN_NATIVE = args.attn_native
     _bnn_attn.ATTN_NATIVE_TOPK = int(args.attn_native_topk)
     _bnn_attn.ATTN_NATIVE_TEMP = float(args.attn_native_temp)
+    _bnn_attn.ATTN_CARA_KEYS = args.attn_cara_keys
+    _bnn_attn.ATTN_CARA_ALIBI = args.attn_cara_alibi
+    _bnn_attn.ATTN_CARA_ALIBI_M0 = float(args.attn_cara_alibi_m0)
+    _bnn_attn.ATTN_CARA_ALIBI_RATIO = float(args.attn_cara_alibi_ratio)
+    _bnn_attn.ATTN_CARA_GATE = float(args.attn_cara_gate)
+    _bnn_attn.ATTN_CARA_KEY_CTX = bool(args.attn_cara_key_ctx)
+    _bnn_attn.ATTN_CARA_KEY_RANK = int(args.attn_cara_key_rank)
+    _bnn_attn.ATTN_CARA_KEY_GAMMA = float(args.attn_cara_key_gamma)
+    _bnn_attn.ATTN_CARA_RELPOS = bool(args.attn_cara_relpos)
+    _bnn_attn.ATTN_CARA_RELPOS_MAX = int(args.attn_cara_relpos_max)
+    _bnn_attn.ATTN_CARA_RELPOS_INIT = args.attn_cara_relpos_init
+    _bnn_attn.ATTN_CARA_VO_RANK = int(args.attn_cara_vo_rank)
     if args.attn_rel_bias != "none":
         print(f"[D 探针] 注意力关系码距偏置：kind={args.attn_rel_bias}  β 初始={args.rel_bias_init}"
               f"（每层每头一个可学标量；加在 softmax 之前）")
     if args.attn_code:
         print(f"[A 方案] 注意力 q/k/v/o 投影 = 码生成低秩（rank={args.attn_code_rank}，k={args.k_basis}）")
-    if args.attn_native != "none":
+    if args.attn_native in ("B", "C"):
         print(f"[B/C] 纯码距注意力 attn_native={args.attn_native} topk={args.attn_native_topk} "
               f"τ init={args.attn_native_temp}（无全局 Q/K/V/O 投影，value=隐状态头切片）")
+    if args.attn_native == "CARA":
+        _alibi = args.attn_cara_alibi
+        if _alibi != "off":
+            _alibi += f"(m0={args.attn_cara_alibi_m0:g},r={args.attn_cara_alibi_ratio:g})"
+        if not args.attn_cara_key_ctx:
+            _kctx = "False"
+        elif args.attn_cara_keys == "static":
+            _kctx = "True(static 忽略)"
+        else:
+            _kctx = (f"True(rank={args.attn_cara_key_rank},"
+                     f"γ={args.attn_cara_key_gamma:g})")
+        if args.attn_cara_relpos:
+            _relpos = (f"True(max={args.attn_cara_relpos_max},"
+                       f"init={args.attn_cara_relpos_init})")
+        else:
+            _relpos = "False"
+        print(f"[CARA] 码寻址检索注意力 attn_cara_keys={args.attn_cara_keys} "
+              f"τ init={args.attn_native_temp} "
+              f"W_Q={'有（动态查询 wq(x)）' if args.attn_cara_keys != 'static' else '无（静态码方向查询）'}"
+              f"（无全局 W_K/W_V/W_O，value=隐状态头切片） "
+              f"alibi={_alibi} gate={args.attn_cara_gate:g} key_ctx={_kctx} "
+              f"relpos={_relpos} vo_rank={args.attn_cara_vo_rank}")
 
     # ---- 模型 ----
     model = build_transformer(
@@ -403,6 +466,10 @@ def main() -> int:
             continue
         if n_.endswith("param_shadow"):
             shadow.append(p)
+        elif n_.endswith("cara_relpos"):
+            # CARA v3 可学相对位置查表（迁移自 ALiBi 先验）：按 bias/先验表处理，
+            # 不做 decoupled weight decay，避免训练中把先验斜率往 0 拉。
+            no_decay.append(p)
         elif p.ndim < 2:
             no_decay.append(p)
         else:
