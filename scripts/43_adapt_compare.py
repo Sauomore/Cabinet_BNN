@@ -75,6 +75,9 @@ def build_from_ckpt(ckpt_path: Path, data_dir: Path, device):
     bnn_attn.REL_BIAS_INIT = float(a.get("rel_bias_init", 0.1))
     bnn_attn.ATTN_CODE_ON = bool(a.get("attn_code", False))
     bnn_attn.ATTN_CODE_RANK = int(a.get("attn_code_rank", 32))
+    bnn_attn.ATTN_NATIVE = a.get("attn_native", "none")
+    bnn_attn.ATTN_NATIVE_TOPK = int(a.get("attn_native_topk", 16))
+    bnn_attn.ATTN_NATIVE_TEMP = float(a.get("attn_native_temp", 4.0))
     bnn_quant.WEIGHT_QAT = False
 
     model = build_transformer(

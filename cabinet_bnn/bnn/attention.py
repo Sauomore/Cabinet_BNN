@@ -51,6 +51,16 @@ REL_BIAS_INIT = 0.1
 ATTN_CODE_ON = False
 ATTN_CODE_RANK = 32
 
+# ---- B / C 方案（2026-12-24）：纯码距注意力 / 关系码稀疏邻居（无全局 Q/K/V/O 投影）----
+# "none" : 关闭
+# "B"    : 纯码距注意力 —— 头 0..H/2−1：hash 位码 16-bit 片段 ±1 点积 / 片段长；
+#          头 H/2..H−1：param 16 维片段余弦；logits = τ_h · sim；value = 隐状态按头切片（无 Wv/Wo）
+# "C"    : 同 B 的打分，但先用「全 64 维 param 余弦」做因果 top-k 邻居图（ATTN_NATIVE_TOPK），
+#          只在邻居内 softmax（关系码稀疏邻居 / 关系图）
+ATTN_NATIVE = "none"
+ATTN_NATIVE_TOPK = 16
+ATTN_NATIVE_TEMP = 4.0
+
 
 # =====================================================================
 # 因果自注意力
@@ -121,7 +131,13 @@ class CausalSelfAttention(nn.Module):
         self.max_len = max_len
 
         # 全局权重（标准） 或 码生成投影（A 方案）
-        if ATTN_CODE_ON:
+        if code_table is not None:
+            object.__setattr__(self, "_code_table_ref", code_table)
+        if ATTN_NATIVE != "none":
+            assert code_table is not None, "ATTN_NATIVE 需要 code_table"
+            self.native_tau = nn.Parameter(torch.full((n_heads,), float(ATTN_NATIVE_TEMP)))
+            # 注意：B/C 没有全局 wq/wk/wv/wo；value 用隐状态按头切片
+        elif ATTN_CODE_ON:
             assert code_table is not None, "ATTN_CODE_ON 需要 code_table"
             rk = int(ATTN_CODE_RANK)
             self.cq = CodeGenProj(d_model, d_model, code_table, rk)
@@ -218,6 +234,63 @@ class CausalSelfAttention(nn.Module):
         e = pn[token_ids]
         return torch.matmul(e, e.transpose(-2, -1))
 
+    def _native_sims(self, ids_q: torch.Tensor, ids_k: torch.Tensor) -> torch.Tensor:
+        """B/C：按头切码位段的相似度 (B, H, L, Lk)。前半头=hash 位码片段；后半头=param 片段余弦。"""
+        tab = self._code_table_ref
+        H = self.n_heads
+        hs = max(1, H // 2)
+        widths = [64 // hs + (1 if i < 64 % hs else 0) for i in range(hs)]
+        hc = tab.hash_code
+        shifts = torch.arange(64, device=hc.device)
+        hb = (((hc.unsqueeze(1) >> shifts) & 1).float() * 2.0 - 1.0)      # (N,64)
+        pf = tab.param_shadow.float()                                     # (N,64)
+        sims = []
+        off = 0
+        for w in widths:
+            sl = slice(off, off + w); off += w
+            bq = hb[ids_q][..., sl]; bk = hb[ids_k][..., sl]
+            sims.append(torch.matmul(bq, bk.transpose(-2, -1)) / w)
+        off = 0
+        for w in widths:
+            sl = slice(off, off + w); off += w
+            pq = F.normalize(pf[ids_q][..., sl], dim=-1, eps=1e-8)
+            pk = F.normalize(pf[ids_k][..., sl], dim=-1, eps=1e-8)
+            sims.append(torch.matmul(pq, pk.transpose(-2, -1)))
+        return torch.stack(sims, dim=1).float()                           # (B,H,L,Lk)
+
+    def _native_forward(self, x: torch.Tensor, token_ids: torch.Tensor | None,
+                        kv_cache: dict | None):
+        """B/C 前向：无 Q/K 投影；value = 隐状态按头切片，无 W_o。"""
+        if kv_cache is not None:
+            raise RuntimeError("ATTN_NATIVE(B/C) 暂不支持 KV cache")
+        assert token_ids is not None, "ATTN_NATIVE 需要 token_ids"
+        B, L, d = x.shape
+        H, D = self.n_heads, self.head_dim
+        ids_q = token_ids[:, -L:] if token_ids.shape[1] != L else token_ids
+        ids_k = token_ids
+        Lk = ids_k.shape[1]
+        sims = self._native_sims(ids_q, ids_k)                            # (B,H,L,Lk)
+        logits = sims * self.native_tau.view(1, H, 1, 1)
+        qi = torch.arange(L, device=x.device).unsqueeze(1)
+        ki = torch.arange(Lk, device=x.device).unsqueeze(0)
+        future = ki > qi                                                  # (L,Lk)
+        if ATTN_NATIVE == "C":
+            pf = F.normalize(self._code_table_ref.param_shadow.float(), dim=-1, eps=1e-8)
+            sim_full = torch.matmul(pf[ids_q], pf[ids_k].transpose(-2, -1))   # (B,L,Lk)
+            sim_m = sim_full.masked_fill(future.unsqueeze(0), float("-inf"))
+            kk = min(int(ATTN_NATIVE_TOPK), Lk)
+            _, idx = torch.topk(sim_m, k=kk, dim=-1)
+            allow = torch.zeros_like(sim_full, dtype=torch.bool).scatter_(-1, idx, True)
+            allow = allow & (~future).unsqueeze(0)
+            logits = logits.masked_fill(~allow.unsqueeze(1), float("-inf"))
+        logits = logits.masked_fill(future.unsqueeze(0).unsqueeze(0), float("-inf"))
+        att = F.softmax(logits, dim=-1)
+        att = torch.nan_to_num(att, nan=0.0)
+        att = self.dropout(att)
+        v = x.view(B, L, H, D).transpose(1, 2)                            # (B,H,L,D)
+        out = (att @ v).transpose(1, 2).reshape(B, L, d)
+        return out, None
+
     def forward(self, x: torch.Tensor, kv_cache: dict | None = None,
                 return_cache: bool = False, token_ids: torch.Tensor | None = None):
         """
@@ -228,6 +301,8 @@ class CausalSelfAttention(nn.Module):
         """
         B, L, _ = x.shape
         H, D = self.n_heads, self.head_dim
+        if ATTN_NATIVE != "none":
+            return self._native_forward(x, token_ids, kv_cache)
         offset = 0 if kv_cache is None else kv_cache["k"].shape[-2]
 
         if ATTN_CODE_ON:
@@ -558,8 +633,23 @@ class BNNTransformerLM(nn.Module):
     def generate(self, idx: torch.Tensor, max_new_tokens: int = 32,
                  temperature: float = 1.0, top_k: int | None = None,
                  eos_id: int | None = None, word_ids: torch.Tensor | None = None):
-        """自回归生成（带 KV cache）。idx: (B, L0)。"""
+        """自回归生成（带 KV cache）。idx: (B, L0)。
+        B/C（ATTN_NATIVE）模式没有 KV cache → 每步全前缀重算（仅慢，结果一致）。"""
         self.eval()
+        if ATTN_NATIVE != "none":
+            out = idx
+            for step in range(max_new_tokens):
+                logits, _ = self.forward(out, word_ids, None, return_caches=False, token_ids=out)
+                logits = logits[:, -1, :] / max(temperature, 1e-6)
+                if top_k is not None:
+                    v, _ = torch.topk(logits, min(top_k, logits.shape[-1]))
+                    logits = logits.masked_fill(logits < v[:, [-1]], float("-inf"))
+                probs = F.softmax(logits, dim=-1)
+                nxt = torch.multinomial(probs, num_samples=1)
+                out = torch.cat([out, nxt], dim=1)
+                if eos_id is not None and bool((nxt == eos_id).all()):
+                    break
+            return out
         caches = None
         out = idx
         for step in range(max_new_tokens):

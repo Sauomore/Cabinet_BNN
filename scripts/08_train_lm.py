@@ -173,6 +173,10 @@ def main() -> int:
     ap.add_argument("--attn-code-rank", type=int, default=32)
     ap.add_argument("--head-mode", default="linear", choices=["linear", "code"],
                     help="输出头：linear=tied embed（旧）；code=两层推理头（hash 位码 + param 关系码相似度）")
+    ap.add_argument("--attn-native", default="none", choices=["none", "B", "C"],
+                    help="B=纯码距注意力；C=关系码 top-k 稀疏邻居图（均无全局 Q/K/V/O 投影）")
+    ap.add_argument("--attn-native-topk", type=int, default=16)
+    ap.add_argument("--attn-native-temp", type=float, default=4.0)
     # ---- 权重量化（BitNet b1.58 式：三值权重 + 连续激活）----
     ap.add_argument("--weight-quant", default="none", choices=["none", "ternary"],
                     help="ternary=权重三值化（U/V 与 nn.Linear），配合 "
@@ -263,11 +267,17 @@ def main() -> int:
     _bnn_attn.REL_BIAS_INIT = args.rel_bias_init
     _bnn_attn.ATTN_CODE_ON = bool(args.attn_code)
     _bnn_attn.ATTN_CODE_RANK = int(args.attn_code_rank)
+    _bnn_attn.ATTN_NATIVE = args.attn_native
+    _bnn_attn.ATTN_NATIVE_TOPK = int(args.attn_native_topk)
+    _bnn_attn.ATTN_NATIVE_TEMP = float(args.attn_native_temp)
     if args.attn_rel_bias != "none":
         print(f"[D 探针] 注意力关系码距偏置：kind={args.attn_rel_bias}  β 初始={args.rel_bias_init}"
               f"（每层每头一个可学标量；加在 softmax 之前）")
     if args.attn_code:
         print(f"[A 方案] 注意力 q/k/v/o 投影 = 码生成低秩（rank={args.attn_code_rank}，k={args.k_basis}）")
+    if args.attn_native != "none":
+        print(f"[B/C] 纯码距注意力 attn_native={args.attn_native} topk={args.attn_native_topk} "
+              f"τ init={args.attn_native_temp}（无全局 Q/K/V/O 投影，value=隐状态头切片）")
 
     # ---- 模型 ----
     model = build_transformer(

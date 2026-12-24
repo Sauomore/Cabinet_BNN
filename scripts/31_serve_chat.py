@@ -71,6 +71,9 @@ def load_model(ckpt: Path, data_dir: Path, device: torch.device):
     _bnn_attn.REL_BIAS_INIT = float(a.get("rel_bias_init", 0.1))
     _bnn_attn.ATTN_CODE_ON = bool(a.get("attn_code", False))
     _bnn_attn.ATTN_CODE_RANK = int(a.get("attn_code_rank", 32))
+    _bnn_attn.ATTN_NATIVE = a.get("attn_native", "none")
+    _bnn_attn.ATTN_NATIVE_TOPK = int(a.get("attn_native_topk", 16))
+    _bnn_attn.ATTN_NATIVE_TEMP = float(a.get("attn_native_temp", 4.0))
     model = build_transformer(
         vocab_size=stats["vocab_size"], n_words=stats["vocab_size"],
         preset=a.get("preset", "base"), max_len=a.get("ctx", 256),
