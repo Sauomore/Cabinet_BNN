@@ -108,3 +108,7 @@ scripts/38_weekly_summary.py
 
 # ---- 项目目标与设计基线（本地私有，不提交）
 docs/PROJECT_GOALS.md
+
+
+# ---- 子代理监督台账（本地私有，不提交）
+docs/子代理监督台账.md
