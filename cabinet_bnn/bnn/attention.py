@@ -36,9 +36,47 @@ import torch.nn.functional as F
 from .model import WeightCodeTable, binary_activation
 
 
+# ---- D 探针（2026-12-24）：注意力 + 关系码距偏置 ----
+# "none"    : 标准注意力（不创建 rel_bias 参数；模型/状态字典与旧版完全一致）
+# "cos"     : b_ij = β_h · cos( param_shadow[x_i], param_shadow[x_j] )          （浮点关系码）
+# "hamming" : b_ij = β_h · ( sign(p_i)·sign(p_j) / P )——±1 码的 −Hamming 等价（STE 直通）
+# 每层每个头一个可学习标量 β（初始 REL_BIAS_INIT）；偏置加在 softmax 之前。
+REL_BIAS_KIND = "none"
+REL_BIAS_INIT = 0.1
+
+# ---- A 方案（2026-12-24）：码生成注意力投影 ----
+# ATTN_CODE_ON = False : 标准全局 wq/wk/wv/wo（旧行为）
+# True : q/k/v/o 四个投影都由该 token 的码生成：W_*(t)=Σ_j s_j(t)·U*_j V*_jᵀ
+#        （低秩 r=ATTN_CODE_RANK，与 FFN 同一套 s = mask(hash)·p）
+ATTN_CODE_ON = False
+ATTN_CODE_RANK = 32
+
+
 # =====================================================================
 # 因果自注意力
 # =====================================================================
+
+class CodeGenProj(nn.Module):
+    """A 方案：per-token 码生成线性投影（低秩；无激活、无 scale）。
+
+    y_i = W(x_i)·x_i,  W(t) = Σ_j s_j(t)·U_j V_jᵀ.
+    x: (M, d_in)，ids: (M,) → (M, d_out)。
+    """
+
+    def __init__(self, d_in: int, d_out: int, code_table: WeightCodeTable, rank: int = 32):
+        super().__init__()
+        self.code_table = code_table
+        self.d_in, self.d_out, self.rank = d_in, d_out, rank
+        k = code_table.cfg.k_basis
+        b = (1.0 / max(d_in, 1)) ** 0.5
+        self.U = nn.Parameter(torch.randn(k, rank, d_out) * b)
+        self.V = nn.Parameter(torch.randn(k, rank, d_in) * b)
+
+    def forward(self, x: torch.Tensor, ids: torch.Tensor) -> torch.Tensor:
+        s = self.code_table.sign_patterns()[ids]          # (M, k)
+        a = torch.einsum("md,krd->mkr", x, self.V)         # (M, k, r)
+        a = a * s.unsqueeze(-1)
+        return torch.einsum("mkr,kro->mo", a, self.U)      # (M, d_out)
 
 class CausalSelfAttention(nn.Module):
     """多头因果自注意力，支持 KV Cache，可选【双向关系门】。
@@ -72,7 +110,8 @@ class CausalSelfAttention(nn.Module):
     def __init__(self, d_model: int, n_heads: int, dropout: float = 0.0,
                  use_rope: bool = True, max_len: int = 512,
                  relation_gate: bool = False, n_relation: int = 0,
-                 relation_dim: int = 16, relation_heads: int = 1):
+                 relation_dim: int = 16, relation_heads: int = 1,
+                 code_table: WeightCodeTable | None = None):
         super().__init__()
         assert d_model % n_heads == 0, f"d_model({d_model}) 必须能被 n_heads({n_heads}) 整除"
         self.d_model = d_model
@@ -81,12 +120,26 @@ class CausalSelfAttention(nn.Module):
         self.use_rope = use_rope
         self.max_len = max_len
 
-        # 全局权重：注意力的语义要求 Q/K/V/O 在所有 token 间共享
-        self.wq = nn.Linear(d_model, d_model, bias=False)
-        self.wk = nn.Linear(d_model, d_model, bias=False)
-        self.wv = nn.Linear(d_model, d_model, bias=False)
-        self.wo = nn.Linear(d_model, d_model, bias=False)
+        # 全局权重（标准） 或 码生成投影（A 方案）
+        if ATTN_CODE_ON:
+            assert code_table is not None, "ATTN_CODE_ON 需要 code_table"
+            rk = int(ATTN_CODE_RANK)
+            self.cq = CodeGenProj(d_model, d_model, code_table, rk)
+            self.ck = CodeGenProj(d_model, d_model, code_table, rk)
+            self.cv = CodeGenProj(d_model, d_model, code_table, rk)
+            self.co = CodeGenProj(d_model, d_model, code_table, rk)
+        else:
+            self.wq = nn.Linear(d_model, d_model, bias=False)
+            self.wk = nn.Linear(d_model, d_model, bias=False)
+            self.wv = nn.Linear(d_model, d_model, bias=False)
+            self.wo = nn.Linear(d_model, d_model, bias=False)
         self.dropout = nn.Dropout(dropout)
+
+        # ---- D 探针：关系码距偏置（只读引用 code_table，不注册为子模块，避免重复 state_dict 键）----
+        if REL_BIAS_KIND != "none":
+            assert code_table is not None, "REL_BIAS_KIND!=none 需要传入 code_table"
+            self.rel_bias = nn.Parameter(torch.full((n_heads,), float(REL_BIAS_INIT)))
+            object.__setattr__(self, "_code_table_ref", code_table)
 
         # ---- 双向关系门 ----
         self.relation_gate = relation_gate
@@ -153,6 +206,18 @@ class CausalSelfAttention(nn.Module):
         g = 1.0 + self.rel_gamma.view(1, Hr, 1, 1) * s
         return g
 
+    def _code_rel_sim(self, token_ids: torch.Tensor) -> torch.Tensor:
+        """(B, Lk, Lk) 关系码（param 段）相似度矩阵。"""
+        p = self._code_table_ref.param_shadow
+        if REL_BIAS_KIND == "hamming":
+            s = torch.sign(p)
+            s = p + (s - p).detach()                 # STE：前向 ±1
+            e = s[token_ids]                         # (B, Lk, P)
+            return torch.matmul(e, e.transpose(-2, -1)) / p.shape[1]
+        pn = F.normalize(p.float(), dim=-1)          # 逐 token 的余弦相似度
+        e = pn[token_ids]
+        return torch.matmul(e, e.transpose(-2, -1))
+
     def forward(self, x: torch.Tensor, kv_cache: dict | None = None,
                 return_cache: bool = False, token_ids: torch.Tensor | None = None):
         """
@@ -165,9 +230,19 @@ class CausalSelfAttention(nn.Module):
         H, D = self.n_heads, self.head_dim
         offset = 0 if kv_cache is None else kv_cache["k"].shape[-2]
 
-        q = self.wq(x).view(B, L, H, D).transpose(1, 2)          # (B,H,L,D)
-        k = self.wk(x).view(B, L, H, D).transpose(1, 2)
-        v = self.wv(x).view(B, L, H, D).transpose(1, 2)
+        if ATTN_CODE_ON:
+            # A 方案：每个位置的投影由该位置 token 的码生成
+            assert token_ids is not None, "ATTN_CODE_ON 需要 token_ids"
+            ids_cur = token_ids[:, -L:]                          # KV cache 时只取本次位置
+            xf = x.reshape(-1, self.d_model)
+            idf = ids_cur.reshape(-1)
+            q = self.cq(xf, idf).view(B, L, H, D).transpose(1, 2)
+            k = self.ck(xf, idf).view(B, L, H, D).transpose(1, 2)
+            v = self.cv(xf, idf).view(B, L, H, D).transpose(1, 2)
+        else:
+            q = self.wq(x).view(B, L, H, D).transpose(1, 2)      # (B,H,L,D)
+            k = self.wk(x).view(B, L, H, D).transpose(1, 2)
+            v = self.wv(x).view(B, L, H, D).transpose(1, 2)
 
         if self.use_rope:
             q = self._apply_rope(q, offset)
@@ -179,6 +254,14 @@ class CausalSelfAttention(nn.Module):
 
         Lk = k.shape[-2]
         att = (q @ k.transpose(-2, -1)) / math.sqrt(D)            # (B,H,L,Lk)
+
+        # ---- D 探针：关系码相似度偏置（softmax 内；与 KV cache 的 query 行对齐）----
+        if getattr(self, "rel_bias", None) is not None and token_ids is not None:
+            sim = self._code_rel_sim(token_ids)                    # (B, Lk, Lk)
+            if sim.shape[-2] != L:
+                sim = sim[..., -L:, :]
+            bias = self.rel_bias.view(1, H, 1, 1).to(att.dtype) * sim.unsqueeze(1).to(att.dtype)
+            att = att + bias
 
         # ---- 双向关系门（乘在 softmax 内部）----
         # 形状流（务必按此理解，此处踩过坑）：
@@ -218,7 +301,10 @@ class CausalSelfAttention(nn.Module):
         att = self.dropout(att)
 
         out = (att @ v).transpose(1, 2).reshape(B, L, self.d_model)
-        out = self.wo(out)
+        if ATTN_CODE_ON:
+            out = self.co(out.reshape(-1, self.d_model), idf).view(B, L, self.d_model)
+        else:
+            out = self.wo(out)
 
         new_cache = {"k": k, "v": v} if return_cache else None
         return out, new_cache
@@ -258,7 +344,8 @@ class CodeTransformerBlock(nn.Module):
         self.attn = CausalSelfAttention(
             d_model, n_heads, dropout, use_rope, max_len,
             relation_gate=relation_gate, n_relation=n_relation,
-            relation_dim=relation_dim, relation_heads=relation_heads)
+            relation_dim=relation_dim, relation_heads=relation_heads,
+            code_table=code_table)
         self.norm2 = nn.RMSNorm(d_model) if hasattr(nn, "RMSNorm") else nn.LayerNorm(d_model)
 
         self.ffn_mode = ffn_mode
@@ -366,6 +453,7 @@ class TransformerConfig:
     use_rope: bool = True
     attn_mode: str = "global"        # global | code | hybrid
     ffn_mode: str = "global"         # global | code | moe
+    head_mode: str = "linear"        # linear（tied embed）| code（TwoLayerCodeHead 两层推理头，2026-12-24）
     k_basis: int = 8
     rank: int = 32
     param_bits: int = 64
@@ -422,9 +510,17 @@ class BNNTransformerLM(nn.Module):
             for _ in range(cfg.n_layers)
         ])
         self.norm_f = nn.RMSNorm(d) if hasattr(nn, "RMSNorm") else nn.LayerNorm(d)
-        self.lm_head = nn.Linear(d, cfg.vocab_size, bias=False)
-        if cfg.tie_embedding:
-            self.lm_head.weight = self.embed.weight
+        self.head_mode = getattr(cfg, "head_mode", "linear")
+        if self.head_mode == "code":
+            # 两层推理头（D10/D12 原型）：logits 由 hash 位码 + param 关系码的相似度给出
+            from .code_head import TwoLayerCodeHead
+            assert self.code_table is not None, "head_mode=code 需要 code_table（ffn_mode=code/moe）"
+            self.lm_head = None
+            self.code_head = TwoLayerCodeHead(d, self.code_table, cfg.vocab_size)
+        else:
+            self.lm_head = nn.Linear(d, cfg.vocab_size, bias=False)
+            if cfg.tie_embedding:
+                self.lm_head.weight = self.embed.weight
 
         self.apply(self._init_weights)
 
@@ -451,7 +547,11 @@ class BNNTransformerLM(nn.Module):
             h, nc = blk(h, word_ids, c, return_caches, token_ids=rel_ids)
             if return_caches:
                 new_caches.append(nc)
-        logits = self.lm_head(self.norm_f(h))
+        hn = self.norm_f(h)
+        if self.head_mode == "code":
+            logits = self.code_head(hn)
+        else:
+            logits = self.lm_head(hn)
         return logits, new_caches
 
     @torch.no_grad()

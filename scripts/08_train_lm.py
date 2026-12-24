@@ -164,6 +164,15 @@ def main() -> int:
     ap.add_argument("--anneal-beta-end", type=float, default=500.0)
     ap.add_argument("--anneal-frac", type=float, default=0.8,
                     help="β 在前这比例步内几何增长到 end，之后恒定")
+    # ---- D 探针：注意力关系码距偏置（2026-12-24）----
+    ap.add_argument("--attn-rel-bias", default="none", choices=["none", "cos", "hamming"],
+                    help="注意力 logits 加 β_h·sim(关系码)：none / cos（浮点余弦）/ hamming（±1 码 STE）")
+    ap.add_argument("--rel-bias-init", type=float, default=0.1)
+    ap.add_argument("--attn-code", action="store_true",
+                    help="A 方案：注意力 q/k/v/o 投影由码生成（低秩，与 FFN 同一套 s）")
+    ap.add_argument("--attn-code-rank", type=int, default=32)
+    ap.add_argument("--head-mode", default="linear", choices=["linear", "code"],
+                    help="输出头：linear=tied embed（旧）；code=两层推理头（hash 位码 + param 关系码相似度）")
     # ---- 权重量化（BitNet b1.58 式：三值权重 + 连续激活）----
     ap.add_argument("--weight-quant", default="none", choices=["none", "ternary"],
                     help="ternary=权重三值化（U/V 与 nn.Linear），配合 "
@@ -248,6 +257,18 @@ def main() -> int:
               f"（词表 {stats['vocab_size']:,} 一致）")
     tok = Tokenizer.from_file(str(tok_path))
 
+    # ---- D 探针：注意力关系码距偏置（必须在建模前设置——决定是否建 rel_bias 参数）----
+    from cabinet_bnn.bnn import attention as _bnn_attn
+    _bnn_attn.REL_BIAS_KIND = args.attn_rel_bias
+    _bnn_attn.REL_BIAS_INIT = args.rel_bias_init
+    _bnn_attn.ATTN_CODE_ON = bool(args.attn_code)
+    _bnn_attn.ATTN_CODE_RANK = int(args.attn_code_rank)
+    if args.attn_rel_bias != "none":
+        print(f"[D 探针] 注意力关系码距偏置：kind={args.attn_rel_bias}  β 初始={args.rel_bias_init}"
+              f"（每层每头一个可学标量；加在 softmax 之前）")
+    if args.attn_code:
+        print(f"[A 方案] 注意力 q/k/v/o 投影 = 码生成低秩（rank={args.attn_code_rank}，k={args.k_basis}）")
+
     # ---- 模型 ----
     model = build_transformer(
         vocab_size=stats["vocab_size"], n_words=stats["vocab_size"],
@@ -258,6 +279,7 @@ def main() -> int:
         relation_heads=args.relation_heads,
         moe_d_ff=args.moe_d_ff, moe_k=args.moe_k,
         moe_k_active=args.moe_k_active, moe_rank=args.moe_rank,
+        head_mode=args.head_mode,
     ).to(device)
     ps = model.n_params()
     print(f"[模型] {args.preset}  d={model.cfg.d_model} layers={model.cfg.n_layers} "

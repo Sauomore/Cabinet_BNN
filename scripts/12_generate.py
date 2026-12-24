@@ -69,6 +69,11 @@ def load(ckpt: Path, data_dir: Path, device):
     from cabinet_bnn.bnn import model as _bnn_model
     _bnn_model.ACT_MODE = a.get("act_mode", "sign")
     _bnn_model.CODE_MODE = a.get("code_mode", a.get("act_mode", "sign"))
+    from cabinet_bnn.bnn import attention as _bnn_attn
+    _bnn_attn.REL_BIAS_KIND = a.get("attn_rel_bias", "none")
+    _bnn_attn.REL_BIAS_INIT = float(a.get("rel_bias_init", 0.1))
+    _bnn_attn.ATTN_CODE_ON = bool(a.get("attn_code", False))
+    _bnn_attn.ATTN_CODE_RANK = int(a.get("attn_code_rank", 32))
     model = build_transformer(
         vocab_size=stats["vocab_size"], n_words=stats["vocab_size"],
         preset=a.get("preset", "base"), max_len=a.get("ctx", 256),
@@ -76,6 +81,7 @@ def load(ckpt: Path, data_dir: Path, device):
         # 权重码配置必须跟 ckpt 一致：k_basis 既是基矩阵个数也是有效码位数，
         # 默认 k=8/r=32 载入 k=16/64 的 ckpt 会形状不匹配。
         k_basis=a.get("k_basis", 8), rank=a.get("rank", 32),
+        head_mode=a.get("head_mode", "linear"),
     ).to(device)
     model.load_state_dict(ck["model"])
     model.eval()

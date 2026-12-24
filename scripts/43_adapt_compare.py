@@ -70,6 +70,11 @@ def build_from_ckpt(ckpt_path: Path, data_dir: Path, device):
     bnn_model.ACT_MODE = a.get("act_mode", "sign")
     # 旧 ckpt 没有 code_mode：历史行为是「码位跟随 act_mode」
     bnn_model.CODE_MODE = a.get("code_mode", a.get("act_mode", "sign"))
+    from cabinet_bnn.bnn import attention as bnn_attn
+    bnn_attn.REL_BIAS_KIND = a.get("attn_rel_bias", "none")
+    bnn_attn.REL_BIAS_INIT = float(a.get("rel_bias_init", 0.1))
+    bnn_attn.ATTN_CODE_ON = bool(a.get("attn_code", False))
+    bnn_attn.ATTN_CODE_RANK = int(a.get("attn_code_rank", 32))
     bnn_quant.WEIGHT_QAT = False
 
     model = build_transformer(
@@ -78,6 +83,7 @@ def build_from_ckpt(ckpt_path: Path, data_dir: Path, device):
         ffn_mode=a.get("ffn_mode", "global"),
         k_basis=a.get("k_basis", 8), rank=a.get("rank", 32),
         relation_gate=bool(a.get("relation_gate", False)),
+        head_mode=a.get("head_mode", "linear"),
     ).to(device)
 
     if a.get("weight_quant", "none") == "ternary":
