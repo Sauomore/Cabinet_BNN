@@ -126,6 +126,14 @@ names and defaults; `make_cara_attention()` maps them explicitly to `CaraAttenti
 are unchanged and existing CARA checkpoints load with `strict=True`. Other modes (standard MHA, B/C,
 code-generation attention) do not require the package.
 
+A paper-format technical report (abstract, method, ablations, negative results, limitations; no
+author byline) is available in two language editions:
+[English edition (PDF)](https://github.com/Sauomore/CARA-Attention/blob/main/paper/CARA_Technical_Report.pdf) ·
+[中文版 (PDF)](https://github.com/Sauomore/CARA-Attention/blob/main/paper/CARA_Technical_Report.zh.pdf).
+LaTeX sources and the entry-by-entry
+[reference-verification checklist](https://github.com/Sauomore/CARA-Attention/blob/main/paper/REFERENCES.md)
+are in the `paper/` directory.
+
 **Results** (validation loss, nats/token; base model `d=512`, 8 layers, 8 heads, 5000 steps, seed 2024
 unless noted; full detail in
 [CARA-Attention → Results](https://github.com/Sauomore/CARA-Attention/blob/main/docs/RESULTS.md)):

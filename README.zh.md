@@ -115,6 +115,13 @@ pip install -e /path/to/CARA-Attention
 所以 `blocks.N.attn.*` state_dict 键不变，旧 CARA checkpoint 可用 `strict=True` 直接加载。
 其它模式（标准 MHA、B/C、码生成注意力）不依赖该包。
 
+论文格式的技术报告（摘要、方法、消融、负结果、局限性；无作者署名）有两个语言版本：
+[中文版（PDF）](https://github.com/Sauomore/CARA-Attention/blob/main/paper/CARA_Technical_Report.zh.pdf) ·
+[English edition (PDF)](https://github.com/Sauomore/CARA-Attention/blob/main/paper/CARA_Technical_Report.pdf)。
+LaTeX 源码与逐条
+[参考文献核验清单](https://github.com/Sauomore/CARA-Attention/blob/main/paper/REFERENCES.zh.md)
+见 `paper/` 目录。
+
 **结果**（验证损失 nats/token；base 模型 `d=512`、8 层、8 头，5000 步；未注明时为 seed 2024；
 完整数据见 [CARA-Attention → Results](https://github.com/Sauomore/CARA-Attention/blob/main/docs/RESULTS.md)）：
 
