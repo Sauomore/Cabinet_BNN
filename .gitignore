@@ -54,7 +54,7 @@ htmlcov/
 Thumbs.db
 desktop.ini
 
-# ---- LaTeX 中间产物（保留 .tex 与 .pdf）----
+# ---- LaTeX 中间产物（不提交；.tex 源码不随仓库发布）----
 *.aux
 *.log
 *.out
@@ -62,6 +62,7 @@ desktop.ini
 *.synctex.gz
 *.fls
 *.fdb_latexmk
+*.tex
 
 # ---- 临时调试文件 ----
 _tmp*.py

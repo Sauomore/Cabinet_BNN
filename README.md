@@ -130,9 +130,9 @@ A paper-format technical report (abstract, method, ablations, negative results, 
 author byline) is available in two language editions:
 [English edition (PDF)](https://github.com/Sauomore/CARA-Attention/blob/main/paper/CARA_Technical_Report.pdf) ·
 [中文版 (PDF)](https://github.com/Sauomore/CARA-Attention/blob/main/paper/CARA_Technical_Report.zh.pdf).
-LaTeX sources and the entry-by-entry
+The entry-by-entry
 [reference-verification checklist](https://github.com/Sauomore/CARA-Attention/blob/main/paper/REFERENCES.md)
-are in the `paper/` directory.
+is in the `paper/` directory.
 
 **Results** (validation loss, nats/token; base model `d=512`, 8 layers, 8 heads, 5000 steps, seed 2024
 unless noted; full detail in

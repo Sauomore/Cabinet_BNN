@@ -118,7 +118,7 @@ pip install -e /path/to/CARA-Attention
 论文格式的技术报告（摘要、方法、消融、负结果、局限性；无作者署名）有两个语言版本：
 [中文版（PDF）](https://github.com/Sauomore/CARA-Attention/blob/main/paper/CARA_Technical_Report.zh.pdf) ·
 [English edition (PDF)](https://github.com/Sauomore/CARA-Attention/blob/main/paper/CARA_Technical_Report.pdf)。
-LaTeX 源码与逐条
+逐条
 [参考文献核验清单](https://github.com/Sauomore/CARA-Attention/blob/main/paper/REFERENCES.zh.md)
 见 `paper/` 目录。
 
