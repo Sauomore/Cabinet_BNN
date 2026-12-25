@@ -112,3 +112,16 @@ docs/PROJECT_GOALS.md
 
 # ---- 子代理监督台账（本地私有，不提交）
 docs/子代理监督台账.md
+
+
+# ---- 临时脚本与草稿（用完即删；确需保留时必须命中以下忽略规则）----
+scratch/
+_tmp*
+*.bak
+*.orig
+
+
+# ---- 本地工作目录 / 外部项目草稿（不随 BNN 发布）----
+/plugins/
+/reports/
+/website-sauomore/
