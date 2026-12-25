@@ -15,6 +15,10 @@
 > (soft 6.1149 / dense 6.2010) and ② is **not met** (67% / 80%) — see
 > [RESULTS → Audit](docs/RESULTS.md).
 
+> **Latest (2026-12-25):** CARA attention now lives in its own repository/package
+> [Sauomore/CARA-Attention](https://github.com/Sauomore/CARA-Attention), and a soft→hard warm start
+> closes CARA's hard-code gap to a tie — see [CARA](#code-addressed-retrieval-attention-cara) below.
+
 ### What this is
 
 This repository explores one question:
@@ -48,6 +52,7 @@ author's previous work): it maps embeddings to a 64-bit code where **Hamming dis
 |---|---|
 | HSH-64 codec + greedy bit-flip post-processing | ✅ verified against the paper (Recall@10 0.7426) |
 | Causal attention + RoPE + KV cache | ✅ regression-tested |
+| CARA attention (code-keyed, no `W_K/W_V/W_O`; optional) | ✅ implemented & extracted to [Sauomore/CARA-Attention](https://github.com/Sauomore/CARA-Attention) — soft codes: **6.6362** vs MHA 6.8960 at −5.95M params (3-seed mean 6.6369); hard codes: worse from scratch, tie after soft→hard warm start — see below |
 | Code-generated FFN, low-rank and memory-efficient | ✅ regression-tested |
 | Bidirectional attention relation gate | ✅ implemented — ❌ **measured to have a negative effect on the overall experimental results** |
 | MoE-style sparse FFN, code-driven routing | ✅ implemented and tested — ⬜ fair comparison pending |
@@ -88,20 +93,24 @@ git clone https://github.com/Sauomore/Cabinet_BNN.git
 cd Cabinet_BNN
 pip install torch==2.5.1 --index-url https://download.pytorch.org/whl/cu121
 pip install -r requirements.txt
+pip install "cara-attention @ git+https://github.com/Sauomore/CARA-Attention.git"  # optional: CARA only
 
 python -m cabinet_bnn.paths                      # check path resolution
 python scripts/selftest_attention.py             # 4 regression suites, all should pass
 python scripts/selftest_moe_ffn.py
 python scripts/selftest_hotswap.py               # parameter hot update (CPU, seconds)
+python scripts/selftest_attn_cara_v3.py          # CARA v3 (requires the optional package above)
 ```
 
 Full pipeline: [ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ### Code-Addressed Retrieval Attention (CARA)
 
-CARA (`ATTN_NATIVE="CARA"`) is an optional attention layer whose keys come from token codes
-instead of learned key projections (no `W_K / W_V / W_O`; queries use `W_Q`, values are hidden-state
-head slices). It is maintained as a standalone package/repository:
+CARA (`ATTN_NATIVE="CARA"`) is an optional attention layer whose **keys are token codes** instead of
+learned key projections. There are no global `W_K / W_V / W_O` matrices: queries come from a shared
+`W_Q` (or the token's own code in `static` mode), values are hidden-state head slices, and the layer
+can add a per-head output gate, low-rank context keys, ALiBi / learnable relative-position biases and
+low-rank V/O adapters. It lives in its own repository/package:
 [Sauomore/CARA-Attention](https://github.com/Sauomore/CARA-Attention). Install it before using CARA:
 
 ```bash
@@ -110,11 +119,33 @@ pip install "cara-attention @ git+https://github.com/Sauomore/CARA-Attention.git
 pip install -e /path/to/CARA-Attention
 ```
 
-`cabinet_bnn/bnn/attention.py` instantiates `cara_attention.CaraAttention` for CARA layers; the
-`blocks.N.attn.*` state-dict keys are unchanged, so existing CARA checkpoints load as-is. Other
-modes (standard MHA, B/C, code-generation attention) do not require the package. Architecture,
-switches, results and limitations are documented in the
-[CARA-Attention README](https://github.com/Sauomore/CARA-Attention#readme).
+`cabinet_bnn/bnn/attention.py` keeps the `ATTN_CARA_*` / `ATTN_NATIVE_TEMP` globals with their old
+names and defaults; `make_cara_attention()` maps them explicitly to `CaraAttention` arguments.
+`CodeTransformerBlock` instantiates `cara_attention.CaraAttention` directly when
+`ATTN_NATIVE="CARA"`. The submodule is still `blocks[i].attn`, so `blocks.N.attn.*` state-dict keys
+are unchanged and existing CARA checkpoints load with `strict=True`. Other modes (standard MHA, B/C,
+code-generation attention) do not require the package.
+
+**Results** (validation loss, nats/token; base model `d=512`, 8 layers, 8 heads, 5000 steps, seed 2024
+unless noted; full detail in
+[CARA-Attention → Results](https://github.com/Sauomore/CARA-Attention/blob/main/docs/RESULTS.md)):
+
+| Setting | MHA | CARA full stack | Δ (CARA − MHA) |
+|---|---:|---:|---:|
+| Soft codes, `identity/identity` | 6.8960 (40.48M params) | **6.6362** (34.53M params) | **−0.2598** |
+| Soft codes, seed 2025 / 2026 | 6.9004 / not run | 6.6521 / 6.6225 | −0.2483 / — |
+| Hard codes from scratch, `ACT=sign, CODE=sign` | **7.2864** | 7.3546 | +0.0682 (worse) |
+| Warm start, `ACT=sign, CODE=identity` (seed 2024) | 6.6246 | 6.6336 | +0.0090 |
+| Warm start, `ACT=sign, CODE=sign` (seed 2024) | 6.6569 | **6.6544** | −0.0026 |
+| Warm start, `ACT=sign, CODE=sign` (seed 2025) | **6.6636** | 6.6774 | +0.0138 |
+
+CARA full stack = `param` keys + `relpos` + `gate=0.1` + `key_ctx` (rank 8) + V/O adapters
+(rank 16): **34,529,984** parameters vs **40,477,184** for MHA (−5.95M, −14.7%). Soft-code CARA:
+3-seed mean **6.6369 ± 0.0148**. Fully hard warm start: two-seed mean CARA **6.6659** vs MHA
+**6.6603** (CARA +0.0056 nats; practically a tie, MHA marginally ahead). **The −0.26 nats soft-code
+advantage does not transfer to hard binary codes**: from scratch CARA is worse, and warm start only
+reaches parity (while keeping the parameter advantage). Raw CARA v1 without position priors is far
+behind MHA (7.3124 vs 6.8960); learnable relative-position tables / ALiBi priors are essential.
 
 ### Acknowledgements
 
@@ -131,18 +162,3 @@ The greedy bit-flipping optimisation is closely related to
 ### License
 
 MIT — see [LICENSE](LICENSE).
-
-
-### Closing
-
-Thank you very much for reading this far. As an ordinary student I know where the limits
-of my ability lie, and I keep pushing them outward. **Cabinet-BNN** is, more than anything,
-an exploration and a validation of one alternative route toward intelligence. At least for
-the current version, it does not constitute any practically meaningful solution — whether
-judged academically or from an engineering standpoint. It is simply the product of a
-sudden impulse of mine, carried with the help of AI to an engineering height I could not
-have reached on my own; given my present ability, I cannot take full responsibility for
-all of its contents. In any case, thank you for reading this far.
-
-> If you find problems after actually using it, you are welcome to give feedback and open
-> issues. You can also reach me by email at (1928258545@qq.com).
