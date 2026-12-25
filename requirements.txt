@@ -39,3 +39,11 @@ jieba==0.42.1
 # ---- 文档工具（可选，生成 PDF 报告时需要）----
 pdfplumber==0.11.10
 pypdfium2==5.11.0
+
+# ---- CARA 注意力（可选；仅 ATTN_NATIVE="CARA" 时需要）----
+# CARA（码寻址检索注意力）已抽取为独立仓库与独立包：
+#   https://github.com/Sauomore/CARA-Attention
+# 使用 CARA 模式前请安装（非 CARA 模式不需要）：
+#   pip install "cara-attention @ git+https://github.com/Sauomore/CARA-Attention.git"
+# 或本地可编辑安装：
+#   pip install -e <CARA-Attention 本地路径>

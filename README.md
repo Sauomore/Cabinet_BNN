@@ -97,6 +97,25 @@ python scripts/selftest_hotswap.py               # parameter hot update (CPU, se
 
 Full pipeline: [ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
+### Code-Addressed Retrieval Attention (CARA)
+
+CARA (`ATTN_NATIVE="CARA"`) is an optional attention layer whose keys come from token codes
+instead of learned key projections (no `W_K / W_V / W_O`; queries use `W_Q`, values are hidden-state
+head slices). It is maintained as a standalone package/repository:
+[Sauomore/CARA-Attention](https://github.com/Sauomore/CARA-Attention). Install it before using CARA:
+
+```bash
+pip install "cara-attention @ git+https://github.com/Sauomore/CARA-Attention.git"
+# or, from a local checkout:
+pip install -e /path/to/CARA-Attention
+```
+
+`cabinet_bnn/bnn/attention.py` instantiates `cara_attention.CaraAttention` for CARA layers; the
+`blocks.N.attn.*` state-dict keys are unchanged, so existing CARA checkpoints load as-is. Other
+modes (standard MHA, B/C, code-generation attention) do not require the package. Architecture,
+switches, results and limitations are documented in the
+[CARA-Attention README](https://github.com/Sauomore/CARA-Attention#readme).
+
 ### Acknowledgements
 
 Built on **HSH-64** by the same author —

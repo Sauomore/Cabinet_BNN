@@ -89,6 +89,23 @@ python scripts/selftest_hotswap.py               # 参数热更新自检（CPU�
 
 完整流程见 [架构与复现](docs/ARCHITECTURE.zh.md)。
 
+### CARA（码寻址检索注意力）
+
+CARA（`ATTN_NATIVE="CARA"`）是可选的注意力层：键来自 token 的码方向而不是可学习的键投影
+（无 `W_K / W_V / W_O`，查询用 `W_Q`，值为隐状态的头切片）。它已抽取为独立仓库与独立包：
+[Sauomore/CARA-Attention](https://github.com/Sauomore/CARA-Attention)。使用 CARA 模式前请先安装：
+
+```bash
+pip install "cara-attention @ git+https://github.com/Sauomore/CARA-Attention.git"
+# 或在本地克隆后：
+pip install -e /path/to/CARA-Attention
+```
+
+`cabinet_bnn/bnn/attention.py` 在 CARA 模式下直接实例化 `cara_attention.CaraAttention`；
+`blocks.N.attn.*` 的 state_dict 键与抽取前完全一致，旧 CARA checkpoint 可直接加载。
+其它模式（标准 MHA、B/C、码生成注意力）不依赖该包。结构、开关、验证结果与已知限制见
+[CARA-Attention README](https://github.com/Sauomore/CARA-Attention#readme)。
+
 ### 致谢
 
 基于同一作者的 **HSH-64** ——

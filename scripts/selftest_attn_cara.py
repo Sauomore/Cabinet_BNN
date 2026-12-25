@@ -204,7 +204,7 @@ def main():
         n_attn64 = sum(p.numel() for n, p in m_d64.named_parameters() if n.startswith("blocks.0.attn."))
         check("head_dim=64 时 attn 参数量 = d² + H（动态）", n_attn64 == d * d + H,
               f"d={d}, H={H} -> {n_attn64}")
-        attn_base = A.CausalSelfAttention(512, 8, code_table=m_dyn.code_table, max_len=512)
+        attn_base = A.make_cara_attention(512, 8, code_table=m_dyn.code_table)   # 独立包 CaraAttention
         n_ba = sum(p.numel() for p in attn_base.parameters())
         check("base 单层注意力参数量 = 512² + 8 = 262,152", n_ba == 262152, f"{n_ba}")
 
